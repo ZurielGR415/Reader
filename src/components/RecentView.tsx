@@ -1,0 +1,220 @@
+import React from 'react';
+import type { Book } from '../types/reader';
+import { Clock, Play } from 'lucide-react';
+
+interface RecentViewProps {
+  books: Book[];
+  onSelect: (book: Book) => void;
+}
+
+export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
+  // Sort by in-progress books
+  const inProgressBooks = books.filter((b) => b.currentPage > 1);
+  const heroBook = inProgressBooks[0] || books[0];
+
+  if (books.length === 0) {
+    return (
+      <div
+        style={{
+          paddingTop: 'max(2.5rem, calc(env(safe-area-inset-top, 0px) + 2rem))',
+        }}
+        className="pb-28 px-4 max-w-xl mx-auto text-center space-y-4 animate-fade-in text-xs"
+      >
+        <div
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-muted)',
+          }}
+          className="w-16 h-16 rounded-3xl border flex items-center justify-center mx-auto shadow-inner"
+        >
+          <Clock size={28} strokeWidth={1.8} />
+        </div>
+        <div className="space-y-1">
+          <h2
+            style={{
+              color: 'var(--text-primary)',
+              fontFamily: 'var(--font-serif)',
+            }}
+            className="text-base font-semibold"
+          >
+            No hay lecturas en curso
+          </h2>
+          <p style={{ color: 'var(--text-muted)' }} className="text-xs max-w-xs mx-auto leading-relaxed">
+            Cuando abras una obra de tu biblioteca, aquí podrás retomar la lectura exactamente en la última página vista.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        paddingTop: 'max(2rem, calc(env(safe-area-inset-top, 0px) + 0.75rem))',
+      }}
+      className="pb-28 px-4 max-w-2xl mx-auto space-y-5 animate-fade-in text-xs transition-colors duration-200"
+    >
+      <div>
+        <h2
+          style={{
+            color: 'var(--text-primary)',
+            fontFamily: 'var(--font-serif)',
+          }}
+          className="text-xl font-medium tracking-tight"
+        >
+          Continuar Lectura
+        </h2>
+        <p style={{ color: 'var(--text-muted)' }} className="text-[11px] mt-0.5">
+          Retoma tus libros y cómics en curso
+        </p>
+      </div>
+
+      {/* Hero Book Card */}
+      {heroBook && (
+        <div
+          onClick={() => onSelect(heroBook)}
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderColor: 'var(--border-subtle)',
+          }}
+          className="group relative overflow-hidden rounded-2xl border p-4 shadow-sm cursor-pointer active:scale-[0.99] transition-all hover:border-[var(--border-card)]"
+        >
+          <div className="flex gap-4 items-center">
+            <div className="book-spine relative w-22 h-34 flex-shrink-0 rounded-xl overflow-hidden book-shadow border border-stone-800/40">
+              <img
+                src={heroBook.coverUrl}
+                alt={heroBook.title}
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+              />
+            </div>
+
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <span
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  color: 'var(--accent)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+                className="inline-block text-[9px] font-medium tracking-wide uppercase border px-2 py-0.5 rounded"
+              >
+                {heroBook.lastReadDate || 'En curso'}
+              </span>
+
+              <h3
+                style={{
+                  color: 'var(--text-primary)',
+                  fontFamily: 'var(--font-serif)',
+                }}
+                className="text-base font-medium leading-snug line-clamp-2 group-hover:text-[var(--accent)] transition-colors"
+              >
+                {heroBook.title}
+              </h3>
+              <p style={{ color: 'var(--text-secondary)' }} className="text-xs truncate">
+                {heroBook.author}
+              </p>
+
+              {/* Progress */}
+              <div className="space-y-1 pt-1">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    Pág. {heroBook.currentPage} de {heroBook.totalPages}
+                  </span>
+                  <span style={{ color: 'var(--accent)' }} className="font-medium">
+                    {Math.round((heroBook.currentPage / heroBook.totalPages) * 100)}%
+                  </span>
+                </div>
+                <div
+                  style={{ backgroundColor: 'var(--bg-elevated)' }}
+                  className="w-full h-1.5 rounded-full overflow-hidden"
+                >
+                  <div
+                    style={{
+                      width: `${Math.round(
+                        (heroBook.currentPage / heroBook.totalPages) * 100
+                      )}%`,
+                      backgroundColor: 'var(--accent)',
+                    }}
+                    className="h-full rounded-full transition-all duration-300"
+                  />
+                </div>
+              </div>
+
+              {/* Resume Button */}
+              <button
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--accent-text)',
+                }}
+                className="w-full mt-2.5 py-2 font-medium rounded-xl flex items-center justify-center gap-1.5 shadow-sm text-xs active:scale-95 transition"
+              >
+                <Play size={13} className="fill-current" />
+                <span>Continuar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* List of other ongoing books */}
+      <div className="space-y-2 pt-2">
+        <h3 style={{ color: 'var(--text-muted)' }} className="text-xs font-medium tracking-wide uppercase">
+          Otras lecturas
+        </h3>
+        <div className="space-y-2">
+          {inProgressBooks.slice(1).map((book) => {
+            const percent = Math.round((book.currentPage / book.totalPages) * 100);
+            return (
+              <div
+                key={book.id}
+                onClick={() => onSelect(book)}
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+                className="flex items-center justify-between p-2.5 border rounded-xl cursor-pointer transition active:scale-[0.99] shadow-sm hover:border-[var(--border-card)]"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="book-spine relative w-12 h-16 rounded-lg overflow-hidden flex-shrink-0 book-shadow">
+                    <img
+                      src={book.coverUrl}
+                      alt={book.title}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <h4
+                      style={{
+                        color: 'var(--text-primary)',
+                        fontFamily: 'var(--font-serif)',
+                      }}
+                      className="text-xs font-medium truncate"
+                    >
+                      {book.title}
+                    </h4>
+                    <p style={{ color: 'var(--text-secondary)' }} className="text-[11px] truncate">
+                      {book.author}
+                    </p>
+                    <p style={{ color: 'var(--accent)' }} className="text-[10px] font-medium mt-0.5">
+                      Pág. {book.currentPage} de {book.totalPages} ({percent}%)
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--accent)',
+                  }}
+                  className="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 ml-2"
+                >
+                  <Play size={12} className="fill-current ml-0.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

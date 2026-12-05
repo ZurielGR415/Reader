@@ -1,0 +1,222 @@
+@import "tailwindcss";
+
+:root, [data-theme="dark"] {
+  --font-serif: "Newsreader", "Literata", Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  /* Atelier Dark (Tinta Sumi-e & Carbón Cálido) */
+  --bg-primary: #151413;
+  --bg-secondary: #1a1918;
+  --bg-card: #1f1e1c;
+  --bg-input: #1a1917;
+  --bg-elevated: #282623;
+  --border-subtle: #2d2b27;
+  --border-card: #383530;
+  --text-primary: #f5f0e6;
+  --text-secondary: #a8a296;
+  --text-muted: #787267;
+  --accent: #cfa070;
+  --accent-text: #151413;
+  --accent-glow: rgba(207, 160, 112, 0.14);
+  --nav-bg: rgba(21, 20, 19, 0.94);
+  --chip-bg: #23211e;
+  --nav-bubble-bg: #f5f0e6;
+  --nav-bubble-text: #151413;
+  --nav-bubble-border: rgba(255, 255, 255, 0.15);
+  --nav-pill-bg: rgba(24, 23, 22, 0.94);
+  --nav-pill-border: rgba(255, 255, 255, 0.1);
+  --nav-pill-shadow: 0 14px 36px -4px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.3);
+  --nav-pill-active-bg: #cfa070;
+  --nav-pill-active-text: #151413;
+  --nav-pill-active-shadow: 0 4px 16px rgba(207, 160, 112, 0.32);
+  --nav-pill-inactive-icon: #a8a296;
+  --nav-pill-inactive-text: #787267;
+}
+
+/* AMOLED (Negro Tinta Pura - True Black) */
+[data-theme="amoled"] {
+  --font-serif: "Newsreader", "Literata", Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  --bg-primary: #000000;
+  --bg-secondary: #0a0a09;
+  --bg-card: #11100f;
+  --bg-input: #141312;
+  --bg-elevated: #1b1a18;
+  --border-subtle: #242220;
+  --border-card: #2e2c29;
+  --text-primary: #f5f0e6;
+  --text-secondary: #a39c90;
+  --text-muted: #706a60;
+  --accent: #cfa070;
+  --accent-text: #000000;
+  --accent-glow: rgba(207, 160, 112, 0.14);
+  --nav-bg: rgba(0, 0, 0, 0.96);
+  --chip-bg: #141312;
+  --nav-bubble-bg: #f5f0e6;
+  --nav-bubble-text: #000000;
+  --nav-bubble-border: rgba(255, 255, 255, 0.25);
+  --nav-pill-bg: rgba(12, 12, 12, 0.96);
+  --nav-pill-border: rgba(255, 255, 255, 0.15);
+  --nav-pill-shadow: 0 14px 40px -4px rgba(0, 0, 0, 0.8), 0 2px 8px rgba(0, 0, 0, 0.6);
+  --nav-pill-active-bg: #ffffff;
+  --nav-pill-active-text: #000000;
+  --nav-pill-active-shadow: 0 4px 18px rgba(255, 255, 255, 0.28);
+  --nav-pill-inactive-icon: #a39c90;
+  --nav-pill-inactive-text: #706a60;
+}
+
+/* Sepia (Papel Washi & Taller Artesanal) */
+[data-theme="sepia"] {
+  --font-serif: "Newsreader", "Literata", Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  --bg-primary: #f6f1e7;
+  --bg-secondary: #ede5d5;
+  --bg-card: #fbf8f1;
+  --bg-input: #ede5d5;
+  --bg-elevated: #e2d7c4;
+  --border-subtle: #ded3bf;
+  --border-card: #d2c5ae;
+  --text-primary: #2d261e;
+  --text-secondary: #635749;
+  --text-muted: #8a7c6b;
+  --accent: #9e5826;
+  --accent-text: #ffffff;
+  --accent-glow: rgba(158, 88, 38, 0.14);
+  --nav-bg: rgba(246, 241, 231, 0.95);
+  --chip-bg: #ece3d1;
+  --nav-bubble-bg: #2d261e;
+  --nav-bubble-text: #f6f1e7;
+  --nav-bubble-border: rgba(0, 0, 0, 0.15);
+  --nav-pill-bg: rgba(237, 229, 213, 0.96);
+  --nav-pill-border: rgba(158, 140, 115, 0.35);
+  --nav-pill-shadow: 0 14px 34px -4px rgba(60, 45, 25, 0.16), 0 4px 12px rgba(60, 45, 25, 0.08);
+  --nav-pill-active-bg: #2d261e;
+  --nav-pill-active-text: #f6f1e7;
+  --nav-pill-active-shadow: 0 4px 14px rgba(45, 38, 30, 0.3);
+  --nav-pill-inactive-icon: #7c6b58;
+  --nav-pill-inactive-text: #8a7c6b;
+}
+
+/* Light (Papel Algodón & Lino Impreso) */
+[data-theme="light"] {
+  --font-serif: "Newsreader", "Literata", Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  --bg-primary: #faf8f5;
+  --bg-secondary: #f2ede6;
+  --bg-card: #ffffff;
+  --bg-input: #f1ede5;
+  --bg-elevated: #e6dfd3;
+  --border-subtle: #e4ddd2;
+  --border-card: #d5ccbe;
+  --text-primary: #1e1b18;
+  --text-secondary: #595247;
+  --text-muted: #887e71;
+  --accent: #8c552a;
+  --accent-text: #ffffff;
+  --accent-glow: rgba(140, 85, 42, 0.12);
+  --nav-bg: rgba(250, 248, 245, 0.95);
+  --chip-bg: #f0ebe0;
+  --nav-bubble-bg: #1e1b18;
+  --nav-bubble-text: #faf8f5;
+  --nav-bubble-border: rgba(0, 0, 0, 0.15);
+  --nav-pill-bg: rgba(255, 255, 255, 0.94);
+  --nav-pill-border: rgba(0, 0, 0, 0.08);
+  --nav-pill-shadow: 0 14px 34px -4px rgba(0, 0, 0, 0.12), 0 4px 12px rgba(0, 0, 0, 0.06);
+  --nav-pill-active-bg: #1e1b18;
+  --nav-pill-active-text: #ffffff;
+  --nav-pill-active-shadow: 0 4px 14px rgba(30, 27, 24, 0.22);
+  --nav-pill-inactive-icon: #64748b;
+  --nav-pill-inactive-text: #887e71;
+}
+
+/* Tactile physical book spine and paper elevation utilities */
+.book-spine {
+  position: relative;
+}
+
+.book-spine::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 14px;
+  background: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0.38) 0%,
+    rgba(0, 0, 0, 0.18) 25%,
+    rgba(255, 255, 255, 0.12) 45%,
+    rgba(0, 0, 0, 0.08) 75%,
+    transparent 100%
+  );
+  pointer-events: none;
+  z-index: 10;
+  border-top-left-radius: inherit;
+  border-bottom-left-radius: inherit;
+}
+
+.book-shadow {
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.08),
+    0 4px 12px rgba(0, 0, 0, 0.12),
+    0 12px 24px -4px rgba(0, 0, 0, 0.18);
+}
+
+/* Eliminate all desktop scrollbar artifacts for pure native mobile feeling */
+* {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  overflow-x: hidden;
+  touch-action: manipulation;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+/* Tap feedback */
+.active-press:active {
+  transform: scale(0.97);
+  opacity: 0.9;
+  transition: transform 0.08s ease;
+}
+
+@keyframes modalPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-modal-pop {
+  animation: modalPop 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.15s ease-out forwards;
+}
