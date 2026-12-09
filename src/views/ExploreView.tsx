@@ -22,6 +22,10 @@ import {
   downloadMangaDexChapterAsCbz,
   fetchCatalogFromApi,
   fetchMangaDexChapters,
+  fetchNativeCoverUrl,
+  getCachedCoverUrl,
+  isNativePlatform,
+  shouldUseNativeCoverFetch,
   validateApiUrl,
   type CatalogDownloadOption,
   type CatalogFormat,
@@ -65,6 +69,137 @@ function deriveSourceName(rawUrl: string, fallbackTitle?: string): string {
   }
 }
 
+interface CatalogCoverProps {
+  src?: string;
+  alt: string;
+  iconSize?: number;
+  eager?: boolean;
+}
+
+const CatalogCoverInner: React.FC<CatalogCoverProps> = ({
+  src,
+  alt,
+  iconSize = 20,
+  eager = false,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const cachedInitial = getCachedCoverUrl(src);
+  const needsProactiveNative =
+    Boolean(src) && !cachedInitial && shouldUseNativeCoverFetch(src);
+
+  const [isNearViewport, setIsNearViewport] = useState<boolean>(
+    eager ||
+      Boolean(cachedInitial) ||
+      !needsProactiveNative ||
+      typeof IntersectionObserver === 'undefined'
+  );
+  const [nativeState, setNativeState] = useState<
+    | { status: 'idle' }
+    | { status: 'loading' }
+    | { status: 'loaded'; url: string }
+    | { status: 'failed' }
+  >(() => (cachedInitial ? { status: 'loaded', url: cachedInitial } : { status: 'idle' }));
+  const [directFailed, setDirectFailed] = useState<boolean>(false);
+
+  // Lazy-trigger native cover loads only when card approaches the viewport
+  useEffect(() => {
+    if (!needsProactiveNative || isNearViewport) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsNearViewport(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '220px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [needsProactiveNative, isNearViewport]);
+
+  // Proactive native fetch for hosts that block Android WebView User-Agent
+  useEffect(() => {
+    if (!src || !needsProactiveNative || !isNearViewport) return;
+    if (nativeState.status !== 'idle') return;
+
+    let cancelled = false;
+    void fetchNativeCoverUrl(src).then((blobUrl) => {
+      if (cancelled) return;
+      if (blobUrl) {
+        setNativeState({ status: 'loaded', url: blobUrl });
+      } else {
+        setNativeState({ status: 'failed' });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [src, needsProactiveNative, isNearViewport, nativeState.status]);
+
+  const handleImgError = () => {
+    if (src && isNativePlatform() && nativeState.status === 'idle') {
+      setNativeState({ status: 'loading' });
+      void fetchNativeCoverUrl(src).then((blobUrl) => {
+        if (blobUrl) {
+          setNativeState({ status: 'loaded', url: blobUrl });
+        } else {
+          setNativeState({ status: 'failed' });
+        }
+      });
+      return;
+    }
+    setDirectFailed(true);
+  };
+
+  const activeSrc =
+    nativeState.status === 'loaded'
+      ? nativeState.url
+      : !needsProactiveNative && !directFailed && nativeState.status === 'idle'
+        ? src || null
+        : null;
+
+  const showSkeleton =
+    Boolean(src) &&
+    !activeSrc &&
+    (nativeState.status === 'loading' ||
+      (needsProactiveNative && nativeState.status === 'idle'));
+
+  return (
+    <div ref={containerRef} className="w-full h-full flex items-center justify-center">
+      {activeSrc ? (
+        <img
+          src={activeSrc}
+          alt={alt}
+          loading={eager ? 'eager' : 'lazy'}
+          referrerPolicy="no-referrer"
+          onError={handleImgError}
+          className="w-full h-full object-cover"
+        />
+      ) : showSkeleton ? (
+        <div
+          style={{ backgroundColor: 'var(--bg-elevated)' }}
+          className="w-full h-full animate-pulse flex items-center justify-center"
+        >
+          <BookOpen
+            size={iconSize}
+            style={{ color: 'var(--text-muted)' }}
+            className="opacity-40"
+          />
+        </div>
+      ) : (
+        <BookOpen size={iconSize} style={{ color: 'var(--text-muted)' }} />
+      )}
+    </div>
+  );
+};
+
+const CatalogCover: React.FC<CatalogCoverProps> = (props) => (
+  <CatalogCoverInner key={props.src || 'no-cover'} {...props} />
+);
+
 export const ExploreView: React.FC<ExploreViewProps> = ({
   existingBooks,
   onImportBook,
@@ -89,7 +224,6 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
   const [importStates, setImportStates] = useState<Record<string, ItemImportState>>({});
   const [selectedOptions, setSelectedOptions] = useState<Record<string, number>>({});
-  const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
 
   // MangaDex Chapter Picker Modal state
@@ -914,7 +1048,6 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             const existingMatch = existingByTitle.get(item.title.trim().toLowerCase());
             const selectedIdx = selectedOptions[item.id] ?? 0;
             const activeOption = item.downloads[selectedIdx] || item.downloads[0];
-            const showCover = Boolean(item.coverUrl) && !brokenCovers[item.id];
 
             return (
               <div
@@ -933,20 +1066,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   }}
                   className="book-spine relative w-16 h-24 rounded-xl overflow-hidden flex-shrink-0 border book-shadow flex items-center justify-center"
                 >
-                  {showCover ? (
-                    <img
-                      src={item.coverUrl}
-                      alt={item.title}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      onError={() =>
-                        setBrokenCovers((prev) => ({ ...prev, [item.id]: true }))
-                      }
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <BookOpen size={20} style={{ color: 'var(--text-muted)' }} />
-                  )}
+                  <CatalogCover src={item.coverUrl} alt={item.title} iconSize={20} />
                 </div>
 
                 {/* Metadata + Actions */}
@@ -1160,16 +1280,12 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                     }}
                     className="w-11 h-16 rounded-xl overflow-hidden border flex-shrink-0 flex items-center justify-center"
                   >
-                    {activeManga.coverUrl && !brokenCovers[activeManga.id] ? (
-                      <img
-                        src={activeManga.coverUrl}
-                        alt={activeManga.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <BookOpen size={16} style={{ color: 'var(--text-muted)' }} />
-                    )}
+                    <CatalogCover
+                      src={activeManga.coverUrl}
+                      alt={activeManga.title}
+                      iconSize={16}
+                      eager
+                    />
                   </div>
                   <div className="min-w-0">
                     <h3

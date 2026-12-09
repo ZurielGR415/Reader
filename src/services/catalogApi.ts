@@ -638,22 +638,160 @@ function pickLocalizedText(
   map: Record<string, string> | undefined,
   altMaps?: Array<Record<string, string>>
 ): string {
-  const priority = ['es', 'es-la', 'en', 'ja-ro', 'ja'];
+  const preferredLangs = ['es', 'es-la', 'en'];
   if (map) {
-    for (const lang of priority) {
+    for (const lang of preferredLangs) {
       if (map[lang] && map[lang].trim()) return map[lang].trim();
     }
-    const first = Object.values(map).find((v) => typeof v === 'string' && v.trim());
-    if (first) return first.trim();
   }
   if (altMaps) {
-    for (const lang of ['es', 'es-la', 'en']) {
+    for (const lang of preferredLangs) {
       for (const alt of altMaps) {
         if (alt[lang] && alt[lang].trim()) return alt[lang].trim();
       }
     }
   }
+  if (map) {
+    for (const lang of ['ja-ro', 'ko-ro', 'ja']) {
+      if (map[lang] && map[lang].trim()) return map[lang].trim();
+    }
+    const first = Object.values(map).find((v) => typeof v === 'string' && v.trim());
+    if (first) return first.trim();
+  }
   return '';
+}
+
+const COVER_CACHE_LIMIT = 150;
+const MAX_CONCURRENT_COVER_FETCHES = 4;
+const coverBlobUrlCache = new Map<string, string>();
+const inFlightCoverFetches = new Map<string, Promise<string | null>>();
+let activeCoverFetches = 0;
+const pendingCoverQueue: Array<() => void> = [];
+
+function detectImageMime(bytes: Uint8Array, headerMime: string): string | null {
+  if (bytes.byteLength < 12) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png';
+  }
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif';
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  const cleanHeader = headerMime.split(';')[0].trim().toLowerCase();
+  if (cleanHeader.startsWith('image/')) return cleanHeader;
+  return null;
+}
+
+function storeCoverInCache(sourceUrl: string, blobUrl: string): void {
+  if (coverBlobUrlCache.has(sourceUrl)) {
+    coverBlobUrlCache.delete(sourceUrl);
+  }
+  coverBlobUrlCache.set(sourceUrl, blobUrl);
+  if (coverBlobUrlCache.size > COVER_CACHE_LIMIT) {
+    const oldestKey = coverBlobUrlCache.keys().next().value;
+    if (oldestKey) {
+      const oldestUrl = coverBlobUrlCache.get(oldestKey);
+      coverBlobUrlCache.delete(oldestKey);
+      if (oldestUrl && oldestUrl.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(oldestUrl);
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+    }
+  }
+}
+
+export function getCachedCoverUrl(sourceUrl?: string): string | null {
+  if (!sourceUrl) return null;
+  const cached = coverBlobUrlCache.get(sourceUrl);
+  if (!cached) return null;
+  // Refresh LRU recency
+  coverBlobUrlCache.delete(sourceUrl);
+  coverBlobUrlCache.set(sourceUrl, cached);
+  return cached;
+}
+
+export function shouldUseNativeCoverFetch(sourceUrl?: string): boolean {
+  if (!sourceUrl || !Capacitor.isNativePlatform()) return false;
+  return sourceUrl.includes('uploads.mangadex.org');
+}
+
+export function isNativePlatform(): boolean {
+  return Capacitor.isNativePlatform();
+}
+
+export async function fetchNativeCoverUrl(
+  sourceUrl: string
+): Promise<string | null> {
+  if (!sourceUrl || !Capacitor.isNativePlatform()) return null;
+
+  const cached = getCachedCoverUrl(sourceUrl);
+  if (cached) return cached;
+
+  const existing = inFlightCoverFetches.get(sourceUrl);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    if (activeCoverFetches >= MAX_CONCURRENT_COVER_FETCHES) {
+      await new Promise<void>((resolve) => {
+        pendingCoverQueue.push(resolve);
+      });
+    }
+    activeCoverFetches += 1;
+    try {
+      const res = await CapacitorHttp.get({
+        url: sourceUrl,
+        headers: {
+          'User-Agent': 'LuminaReader/1.0',
+          Accept: 'image/webp,image/jpeg,image/png,image/*;q=0.8',
+        },
+        responseType: 'arraybuffer',
+        connectTimeout: 12000,
+        readTimeout: 12000,
+      });
+
+      const status = Number(res.status || 0);
+      if (status < 200 || status >= 300 || typeof res.data !== 'string' || !res.data) {
+        return null;
+      }
+
+      const bytes = base64ToUint8Array(res.data);
+      const headerMime = getHeaderCaseInsensitive(res.headers, 'content-type');
+      const imageMime = detectImageMime(bytes, headerMime);
+      if (!imageMime) {
+        return null;
+      }
+
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: imageMime }));
+      storeCoverInCache(sourceUrl, blobUrl);
+      return blobUrl;
+    } catch {
+      return null;
+    } finally {
+      activeCoverFetches = Math.max(0, activeCoverFetches - 1);
+      const next = pendingCoverQueue.shift();
+      if (next) next();
+    }
+  })();
+
+  inFlightCoverFetches.set(sourceUrl, task);
+  try {
+    return await task;
+  } finally {
+    inFlightCoverFetches.delete(sourceUrl);
+  }
 }
 
 function maybeProxyCoverUrl(url: string): string {
