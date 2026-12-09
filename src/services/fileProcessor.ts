@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { StoredBook } from '../db/readerDb';
+import { getPdfDocumentOptions } from './documentReader';
 
 // Configure offline worker for PDF.js
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
@@ -49,7 +50,16 @@ export async function processLocalFile(file: File): Promise<StoredBook> {
     // ignore
   }
 
-  // 1. PDF Document (by magic bytes or extension)
+  // 1. EPUB Document (must be checked BEFORE generic ZIP/CBZ since EPUB is a ZIP container)
+  if (extension === 'epub') {
+    try {
+      return await processEpubDocument(file, cleanTitle, fileSize, now);
+    } catch (epubErr) {
+      console.warn('EPUB processing failed, falling back to text/archive:', epubErr);
+    }
+  }
+
+  // 2. PDF Document (by magic bytes or extension)
   if (isPdfMagic || extension === 'pdf') {
     try {
       return await processPdfDocument(file, cleanTitle, fileSize, now);
@@ -101,8 +111,77 @@ export async function processLocalFile(file: File): Promise<StoredBook> {
   };
 }
 
+const DEFAULT_COMIC_COVER =
+  'https://images.unsplash.com/photo-1607604276583-eef5d076aa5f?w=600&auto=format&fit=crop&q=80';
+const DEFAULT_BOOK_COVER =
+  'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=600&auto=format&fit=crop&q=80';
+
 /**
- * Extracts images from CBZ / ZIP and generates pages and cover
+ * Converts an image Blob into a compact, persistent JPEG Data URL for IndexedDB covers
+ * without leaking temporary blob: URLs.
+ */
+async function blobToPersistentCoverDataUrl(
+  blob: Blob,
+  maxWidth: number = 480,
+  quality: number = 0.82,
+  fallbackUrl: string = DEFAULT_COMIC_COVER
+): Promise<string> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return fallbackUrl;
+  }
+
+  const tempUrl = URL.createObjectURL(blob);
+  const canvas = document.createElement('canvas');
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode cover image'));
+      el.src = tempUrl;
+    });
+
+    const srcW = Math.max(1, img.naturalWidth || img.width || 480);
+    const srcH = Math.max(1, img.naturalHeight || img.height || 640);
+    const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+
+    canvas.width = Math.max(1, Math.round(srcW * scale));
+    canvas.height = Math.max(1, Math.round(srcH * scale));
+
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) {
+      throw new Error('Canvas 2D context unavailable');
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', quality);
+  } catch (err) {
+    console.warn('Could not compress cover to JPEG data URL, trying FileReader fallback:', err);
+    if (blob.size <= 512 * 1024 && typeof FileReader !== 'undefined') {
+      try {
+        return await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            resolve(typeof reader.result === 'string' ? reader.result : fallbackUrl);
+          reader.onerror = () => reject(new Error('FileReader failed'));
+          reader.readAsDataURL(blob);
+        });
+      } catch {
+        return fallbackUrl;
+      }
+    }
+    return fallbackUrl;
+  } finally {
+    URL.revokeObjectURL(tempUrl);
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+/**
+ * Extracts cover thumbnail from CBZ / ZIP; pages are loaded on demand via documentReader
  */
 async function processComicArchive(
   file: File,
@@ -125,21 +204,13 @@ async function processComicArchive(
   imageFileNames.sort(naturalSort);
 
   const totalPages = imageFileNames.length || 1;
-  const pageUrls: string[] = [];
+  let coverUrl = DEFAULT_COMIC_COVER;
 
-  // Extract up to the first 25 pages as immediate blobs, and generate cover
-  let coverUrl = 'https://images.unsplash.com/photo-1607604276583-eef5d076aa5f?w=600&auto=format&fit=crop&q=80';
-
-  for (let i = 0; i < Math.min(imageFileNames.length, 30); i++) {
-    const filename = imageFileNames[i];
-    const zipEntry = zip.file(filename);
-    if (zipEntry) {
-      const blob = await zipEntry.async('blob');
-      const url = URL.createObjectURL(blob);
-      pageUrls.push(url);
-      if (i === 0) {
-        coverUrl = url;
-      }
+  if (imageFileNames.length > 0) {
+    const firstEntry = zip.file(imageFileNames[0]);
+    if (firstEntry) {
+      const blob = await firstEntry.async('blob');
+      coverUrl = await blobToPersistentCoverDataUrl(blob, 480, 0.82, DEFAULT_COMIC_COVER);
     }
   }
 
@@ -164,10 +235,10 @@ async function processComicArchive(
     isFavorite: false,
     fileSize,
     lastReadDate: 'Recién añadido',
-    pages: pageUrls,
+    pages: [],
     fileData: file,
     addedAt,
-    description: `Archivo ${file.name} con ${totalPages} páginas extraídas localmente.`,
+    description: `Archivo ${file.name} con ${totalPages} páginas listas para lectura bajo demanda.`,
   };
 }
 
@@ -181,29 +252,46 @@ async function processPdfDocument(
   addedAt: number
 ): Promise<StoredBook> {
   const arrayBuffer = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+  const loadingTask = pdfjsLib.getDocument(getPdfDocumentOptions(arrayBuffer));
   const pdf = await loadingTask.promise;
   const totalPages = pdf.numPages;
 
   let coverUrl = 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=600&auto=format&fit=crop&q=80';
-  const pageUrls: string[] = [];
+  const canvas = document.createElement('canvas');
 
   try {
-    // Render first page to offscreen canvas for cover
+    // Render first page to offscreen canvas for compact persistent cover
     const page = await pdf.getPage(1);
-    const viewport = page.getViewport({ scale: 1.2 });
-    const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext('2d');
+    try {
+      const baseViewport = page.getViewport({ scale: 1 });
+      const coverScale = Math.min(1.2, 480 / Math.max(1, baseViewport.width));
+      const viewport = page.getViewport({ scale: coverScale });
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      const ctx = canvas.getContext('2d', { alpha: false });
 
-    if (ctx) {
-      await page.render({ canvasContext: ctx, canvas, viewport } as any).promise;
-      coverUrl = canvas.toDataURL('image/jpeg', 0.85);
-      pageUrls.push(coverUrl);
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, canvas, viewport } as any).promise;
+        coverUrl = canvas.toDataURL('image/jpeg', 0.84);
+      }
+    } finally {
+      try {
+        page.cleanup();
+      } catch {
+        // ignore
+      }
     }
   } catch (err) {
     console.warn('Could not extract PDF cover page, using default:', err);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    const destroyFn = (pdf as unknown as { destroy?: () => Promise<void> }).destroy;
+    if (typeof destroyFn === 'function') {
+      await destroyFn.call(pdf).catch(() => {});
+    }
   }
 
   return {
@@ -219,10 +307,223 @@ async function processPdfDocument(
     isFavorite: false,
     fileSize,
     lastReadDate: 'Recién añadido',
-    pages: pageUrls,
+    pages: [],
     fileData: file,
     addedAt,
     description: `Documento PDF procesado localmente en tu teléfono (${totalPages} páginas).`,
+  };
+}
+
+/**
+ * Resolves a relative href inside an EPUB archive against a base directory
+ */
+function resolveEpubPath(baseDir: string, href: string): string {
+  const cleanHref = decodeURIComponent(href.split('#')[0]);
+  if (!baseDir) return cleanHref.replace(/^\/+/, '');
+  const parts = `${baseDir}/${cleanHref}`.split('/');
+  const resolved: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') resolved.pop();
+    else resolved.push(part);
+  }
+  return resolved.join('/');
+}
+
+/**
+ * Extracts metadata, cover, and paginated chapter text from an .epub archive
+ */
+async function processEpubDocument(
+  file: File,
+  fallbackTitle: string,
+  fileSize: string,
+  addedAt: number
+): Promise<StoredBook> {
+  const zip = await JSZip.loadAsync(file);
+  const parser = typeof DOMParser !== 'undefined' ? new DOMParser() : null;
+
+  let opfPath = '';
+  const containerFile = zip.file('META-INF/container.xml');
+  if (containerFile && parser) {
+    const containerXml = await containerFile.async('text');
+    const doc = parser.parseFromString(containerXml, 'application/xml');
+    const rootfile = doc.querySelector('rootfile');
+    opfPath = rootfile?.getAttribute('full-path') || '';
+  }
+
+  if (!opfPath) {
+    opfPath =
+      Object.keys(zip.files).find((name) => name.toLowerCase().endsWith('.opf')) || '';
+  }
+
+  const opfDir = opfPath.includes('/')
+    ? opfPath.slice(0, opfPath.lastIndexOf('/'))
+    : '';
+
+  let title = fallbackTitle;
+  let author = 'Autor Desconocido';
+  let coverUrl = DEFAULT_BOOK_COVER;
+  const spinePaths: string[] = [];
+
+  if (opfPath && parser) {
+    const opfFile = zip.file(opfPath);
+    if (opfFile) {
+      const opfXml = await opfFile.async('text');
+      const opfDoc = parser.parseFromString(opfXml, 'application/xml');
+
+      const titleEl = opfDoc.getElementsByTagNameNS('*', 'title')[0] || opfDoc.querySelector('title');
+      if (titleEl?.textContent?.trim()) {
+        title = titleEl.textContent.trim();
+      }
+
+      const creatorEl =
+        opfDoc.getElementsByTagNameNS('*', 'creator')[0] || opfDoc.querySelector('creator');
+      if (creatorEl?.textContent?.trim()) {
+        author = creatorEl.textContent.trim();
+      }
+
+      const manifestMap = new Map<
+        string,
+        { href: string; mediaType: string; properties: string }
+      >();
+      let coverId: string | null = null;
+
+      const metaCover = opfDoc.querySelector('meta[name="cover"]');
+      if (metaCover) {
+        coverId = metaCover.getAttribute('content');
+      }
+
+      const items = Array.from(opfDoc.querySelectorAll('manifest > item'));
+      for (const item of items) {
+        const id = item.getAttribute('id') || '';
+        const href = item.getAttribute('href') || '';
+        const mediaType = item.getAttribute('media-type') || '';
+        const properties = item.getAttribute('properties') || '';
+        if (id && href) {
+          manifestMap.set(id, { href, mediaType, properties });
+        }
+        if (
+          !coverId &&
+          mediaType.startsWith('image/') &&
+          (properties.includes('cover-image') || id.toLowerCase().includes('cover'))
+        ) {
+          coverId = id;
+        }
+      }
+
+      if (coverId && manifestMap.has(coverId)) {
+        const coverEntry = manifestMap.get(coverId)!;
+        const coverPath = resolveEpubPath(opfDir, coverEntry.href);
+        const coverZipEntry = zip.file(coverPath);
+        if (coverZipEntry) {
+          const coverBlob = await coverZipEntry.async('blob');
+          coverUrl = await blobToPersistentCoverDataUrl(
+            coverBlob,
+            480,
+            0.82,
+            DEFAULT_BOOK_COVER
+          );
+        }
+      }
+
+      const itemRefs = Array.from(opfDoc.querySelectorAll('spine > itemref'));
+      for (const ref of itemRefs) {
+        const idref = ref.getAttribute('idref');
+        if (idref && manifestMap.has(idref)) {
+          const item = manifestMap.get(idref)!;
+          spinePaths.push(resolveEpubPath(opfDir, item.href));
+        }
+      }
+    }
+  }
+
+  if (spinePaths.length === 0) {
+    const htmlFiles = Object.keys(zip.files)
+      .filter((name) => {
+        const lower = name.toLowerCase();
+        return (
+          (lower.endsWith('.xhtml') || lower.endsWith('.html') || lower.endsWith('.htm')) &&
+          !name.startsWith('__MACOSX')
+        );
+      })
+      .sort(naturalSort);
+    spinePaths.push(...htmlFiles);
+  }
+
+  const pages: string[] = [];
+  let pageBuffer: string[] = [];
+  let charCount = 0;
+
+  const flushPage = () => {
+    if (pageBuffer.length > 0) {
+      pages.push(pageBuffer.join('\n\n'));
+      pageBuffer = [];
+      charCount = 0;
+    }
+  };
+
+  for (const chapterPath of spinePaths) {
+    const entry = zip.file(chapterPath);
+    if (!entry) continue;
+
+    const html = await entry.async('text');
+    let paragraphs: string[] = [];
+
+    if (parser) {
+      const doc = parser.parseFromString(html, 'text/html');
+      const blocks = Array.from(
+        doc.body?.querySelectorAll('h1, h2, h3, h4, p, blockquote, li') || []
+      );
+      paragraphs = blocks
+        .map((el) => el.textContent?.replace(/\s+/g, ' ').trim() || '')
+        .filter((txt) => txt.length > 0);
+
+      if (paragraphs.length === 0 && doc.body?.textContent) {
+        paragraphs = doc.body.textContent
+          .split(/\n+/)
+          .map((s) => s.replace(/\s+/g, ' ').trim())
+          .filter((s) => s.length > 0);
+      }
+    } else {
+      paragraphs = html
+        .replace(/<[^>]+>/g, '\n')
+        .split(/\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+    }
+
+    for (const para of paragraphs) {
+      pageBuffer.push(para);
+      charCount += para.length;
+      if (charCount >= 1400 || pageBuffer.length >= 6) {
+        flushPage();
+      }
+    }
+    flushPage();
+  }
+
+  const totalPages = Math.max(1, pages.length);
+
+  return {
+    id: `epub-${addedAt}-${Math.random().toString(36).substring(2, 7)}`,
+    title,
+    author,
+    format: 'epub',
+    readingMode: 'ltr',
+    coverUrl,
+    totalPages,
+    currentPage: 1,
+    category: 'Libros EPUB',
+    isFavorite: false,
+    fileSize,
+    lastReadDate: 'Recién añadido',
+    textContent:
+      pages.length > 0
+        ? pages
+        : [`No se pudo extraer texto legible de ${file.name}.`],
+    fileData: file,
+    addedAt,
+    description: `Libro EPUB procesado localmente (${totalPages} páginas).`,
   };
 }
 
@@ -272,7 +573,7 @@ async function processTextDocument(
 }
 
 /**
- * Handles single image file
+ * Handles single image file with persistent cover thumbnail
  */
 async function processSingleImage(
   file: File,
@@ -280,21 +581,21 @@ async function processSingleImage(
   fileSize: string,
   addedAt: number
 ): Promise<StoredBook> {
-  const url = URL.createObjectURL(file);
+  const coverUrl = await blobToPersistentCoverDataUrl(file, 480, 0.84, DEFAULT_BOOK_COVER);
   return {
     id: `img-${addedAt}-${Math.random().toString(36).substring(2, 7)}`,
     title,
     author: 'Ilustración / Scan',
     format: 'manga',
     readingMode: 'rtl',
-    coverUrl: url,
+    coverUrl,
     totalPages: 1,
     currentPage: 1,
     category: 'Imágenes',
     isFavorite: false,
     fileSize,
     lastReadDate: 'Recién añadido',
-    pages: [url],
+    pages: [],
     fileData: file,
     addedAt,
   };

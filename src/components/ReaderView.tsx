@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -17,12 +17,28 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { Book, ReadingMode, ReaderTheme, ReaderSettings } from '../types/reader';
-import { db, type ReadingBookmark } from '../db/readerDb';
+import { db, type ReadingBookmark, type StoredBook } from '../db/readerDb';
 import {
   cleanupBookResources,
-  renderDocumentPage,
+  getCachedPageUrl,
+  preloadBookPages,
+  subscribeToBookCache,
 } from '../services/documentReader';
 import { registerBackHandler, pushNavigationEntry } from '../services/backButtonManager';
+import {
+  clampPage,
+  computeRubberBandOffset,
+  computeSettleDurationMs,
+  computeTransitionStartTrackX,
+  evaluateSwipeRelease,
+  getPanelSlotPercent,
+  getVisiblePages,
+  lockGestureAxis,
+  resolveTapAction,
+  shouldIgnoreSyntheticClick,
+  type GestureAxis,
+} from '../services/paginationEngine';
+import { isSessionBlobUrl } from '../services/pageCache';
 
 interface ReaderViewProps {
   book: Book;
@@ -30,6 +46,34 @@ interface ReaderViewProps {
   onClose: () => void;
   onUpdateProgress: (bookId: string, page: number) => void;
   onUpdateSettings: (newSettings: Partial<ReaderSettings>) => void;
+  onUpdateReadingMode?: (bookId: string, mode: ReadingMode) => void;
+}
+
+function parseTranslateXFromTransform(transform: string): number {
+  if (!transform || transform === 'none') return 0;
+
+  if (typeof DOMMatrix !== 'undefined') {
+    try {
+      const matrix = new DOMMatrix(transform);
+      return Number.isFinite(matrix.m41) ? matrix.m41 : 0;
+    } catch {
+      // fallback to regex
+    }
+  }
+
+  const matrix3dMatch = transform.match(/^matrix3d\((.+)\)$/);
+  if (matrix3dMatch) {
+    const parts = matrix3dMatch[1].split(',').map((v) => parseFloat(v.trim()));
+    if (parts.length === 16 && Number.isFinite(parts[12])) return parts[12];
+  }
+
+  const matrix2dMatch = transform.match(/^matrix\((.+)\)$/);
+  if (matrix2dMatch) {
+    const parts = matrix2dMatch[1].split(',').map((v) => parseFloat(v.trim()));
+    if (parts.length === 6 && Number.isFinite(parts[4])) return parts[4];
+  }
+
+  return 0;
 }
 
 export const ReaderView: React.FC<ReaderViewProps> = ({
@@ -38,9 +82,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onClose,
   onUpdateProgress,
   onUpdateSettings,
+  onUpdateReadingMode,
 }) => {
-  const [currentPage, setCurrentPage] = useState<number>(book.currentPage || 1);
-  const [readingMode, setReadingMode] = useState<ReadingMode>(book.readingMode);
+  const safeTotalPages = Math.max(1, book.totalPages || 1);
+  const initialMode: ReadingMode =
+    book.format === 'epub' && book.readingMode === 'vertical'
+      ? 'ltr'
+      : book.readingMode;
+
+  const [currentPage, setCurrentPage] = useState<number>(() =>
+    clampPage(book.currentPage || 1, safeTotalPages)
+  );
+  const [readingMode, setReadingMode] = useState<ReadingMode>(initialMode);
   const [showHUD, setShowHUD] = useState<boolean>(true);
   const [showControlsModal, setShowControlsModal] = useState<boolean>(false);
   const [theme, setTheme] = useState<ReaderTheme>(
@@ -52,31 +105,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showTapHint, setShowTapHint] = useState<boolean>(true);
 
-  // Dynamic on-demand page rendering cache & sliding carousel state
-  const containerRef = useRef<HTMLDivElement>(null);
-  const pageCacheRef = useRef<Map<number, string>>(new Map());
-  const activeLoadsRef = useRef<Set<number>>(new Set());
-  const fileDataRef = useRef<Blob | ArrayBuffer | File | null>((book as any).fileData || null);
-  const pendingTargetPage = useRef<number | null>(null);
-  const transitionTimeoutRef = useRef<any>(null);
-  const touchTapHandled = useRef<boolean>(false);
-  const rafId = useRef<number | null>(null);
-
+  const [fileDataReady, setFileDataReady] = useState<number>(() =>
+    (book as StoredBook).fileData ? 1 : 0
+  );
   const [, setCacheVersion] = useState<number>(0);
-  const [dragOffset, setDragOffset] = useState<number>(0);
-  const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [isInstantReset, setIsInstantReset] = useState<boolean>(false);
-  const isTransitioning = useRef<boolean>(false);
 
-  // Synchronous page URL lookup from memory cache
-  const getPageUrl = (p: number): string | null => {
-    if (p < 1 || p > book.totalPages) return null;
-    const cached = pageCacheRef.current.get(p);
-    if (cached) return cached;
-    if (book.pages && book.pages[p - 1]) return book.pages[p - 1];
-    if (p === 1 && book.coverUrl) return book.coverUrl;
-    return null;
-  };
+  // Refs for zero-rerender GPU track manipulation and async safety
+  const containerRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const zoomWrapperRef = useRef<HTMLDivElement>(null);
+  const epubScrollRef = useRef<HTMLDivElement>(null);
+  const verticalScrollRef = useRef<HTMLDivElement>(null);
+  const verticalPageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const fileDataRef = useRef<Blob | ArrayBuffer | File | null>(
+    (book as StoredBook).fileData || null
+  );
+  const currentPageRef = useRef<number>(clampPage(book.currentPage || 1, safeTotalPages));
+  const pendingSlideRef = useRef<{ startX: number; durationMs: number } | null>(null);
+  const rafId = useRef<number | null>(null);
+  const zoomLevelRef = useRef<number>(100);
+  const panOffsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const isPanningRef = useRef<boolean>(false);
+  const isDraggingRef = useRef<boolean>(false);
+  const dragBaseOffsetRef = useRef<number>(0);
+  const currentDragOffsetRef = useRef<number>(0);
+  const gestureAxisRef = useRef<GestureAxis>('none');
+  const programmaticScrollRef = useRef<boolean>(false);
+  const programmaticScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Eye comfort blue light filter
   const [eyeComfort, setEyeComfort] = useState<boolean>(settings.eyeComfortFilter || false);
@@ -91,10 +146,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // Left-handed mode toast notification
   const [leftHandedToast, setLeftHandedToast] = useState<string | null>(null);
 
+  // Timers
+  const filterToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bookmarkToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const leftHandedToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const centerTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Touch Gestures: Pinch-to-zoom, Pan, Double-tap, and Fluid Swipe
   const touchStartX = useRef<number>(0);
   const touchStartY = useRef<number>(0);
   const touchStartTime = useRef<number>(0);
+  const lastTouchEndTimeRef = useRef<number>(0);
   const isSwiping = useRef<boolean>(false);
   const isPinching = useRef<boolean>(false);
   const initialPinchDist = useRef<number>(0);
@@ -103,144 +165,404 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const lastPanStart = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const panStartOffset = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  // Load bookmarks for this book from IndexedDB
   useEffect(() => {
-    setCurrentPage(book.currentPage || 1);
-    setReadingMode(book.readingMode);
+    zoomLevelRef.current = zoomLevel;
+  }, [zoomLevel]);
+
+  useEffect(() => {
+    panOffsetRef.current = panOffset;
+  }, [panOffset]);
+
+  const effectiveReadingMode: ReadingMode =
+    book.format === 'epub' && readingMode === 'vertical' ? 'ltr' : readingMode;
+
+  const getViewportWidth = useCallback((): number => {
+    return (
+      containerRef.current?.clientWidth ||
+      (typeof window !== 'undefined' ? window.innerWidth : 390)
+    );
+  }, []);
+
+  const prefersReducedMotion = useCallback((): boolean => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }, []);
+
+  const applyTrackTransform = useCallback((xPx: number, transitionCss: string) => {
+    currentDragOffsetRef.current = xPx;
+    const el = trackRef.current;
+    if (!el) return;
+    el.style.transition = transitionCss;
+    el.style.transform = `translate3d(${xPx}px, 0px, 0px)`;
+  }, []);
+
+  const readLiveTrackX = useCallback((): number => {
+    const el = trackRef.current;
+    if (!el || typeof window === 'undefined') return currentDragOffsetRef.current;
+    const computed = window.getComputedStyle(el).transform;
+    return parseTranslateXFromTransform(computed);
+  }, []);
+
+  const resetZoom = useCallback(() => {
     setZoomLevel(100);
-    setPanOffset({ x: 0, y: 0 });
-    setDragOffset(0);
+    zoomLevelRef.current = 100;
+    const zero = { x: 0, y: 0 };
+    setPanOffset(zero);
+    panOffsetRef.current = zero;
+    isPanningRef.current = false;
+  }, []);
+
+  // Synchronous page URL lookup from shared LRU cache (ignoring stale blob: URLs)
+  const getPageUrl = (p: number): string | null => {
+    if (p < 1 || p > safeTotalPages) return null;
+    const cached = getCachedPageUrl(book.id, p);
+    if (cached) return cached;
+
+    const inlinePage = book.pages?.[p - 1];
+    if (inlinePage && !isSessionBlobUrl(inlinePage)) {
+      return inlinePage;
+    }
+
+    if (
+      p === 1 &&
+      book.coverUrl &&
+      !isSessionBlobUrl(book.coverUrl) &&
+      !book.coverUrl.includes('images.unsplash.com')
+    ) {
+      return book.coverUrl;
+    }
+
+    return null;
+  };
+
+  // Load book state and bookmarks when book.id changes
+  useEffect(() => {
+    let isMounted = true;
+    const clampedStart = clampPage(book.currentPage || 1, safeTotalPages);
+    currentPageRef.current = clampedStart;
+    setCurrentPage(clampedStart);
+    setReadingMode(
+      book.format === 'epub' && book.readingMode === 'vertical' ? 'ltr' : book.readingMode
+    );
+    resetZoom();
+    pendingSlideRef.current = null;
+    applyTrackTransform(0, 'none');
+
+    const initialData = (book as StoredBook).fileData || null;
+    fileDataRef.current = initialData;
+    setFileDataReady(initialData ? 1 : 0);
+
+    if (!initialData) {
+      db.books
+        .get(book.id)
+        .then((stored) => {
+          if (isMounted && stored?.fileData) {
+            fileDataRef.current = stored.fileData;
+            setFileDataReady((v) => v + 1);
+          }
+        })
+        .catch((err) => console.error('Error loading fileData from IndexedDB:', err));
+    }
+
     db.bookmarks
       .where('bookId')
       .equals(book.id)
       .toArray()
       .then((items) => {
-        setBookmarks(items.sort((a, b) => a.page - b.page));
+        if (isMounted) {
+          setBookmarks(items.sort((a, b) => a.page - b.page));
+        }
       })
       .catch((err) => console.error('Error loading bookmarks:', err));
-  }, [book.id]);
 
-  // Mobile Back Button / Gesture Navigation Handler for Reader
-  useEffect(() => {
-    pushNavigationEntry();
-    const unregister = registerBackHandler(() => {
-      // 1. Close quick settings modal if open
-      if (showControlsModal) {
-        setShowControlsModal(false);
-        return true;
-      }
-      // 2. Close bookmarks list modal if open
-      if (showBookmarksModal) {
-        setShowBookmarksModal(false);
-        return true;
-      }
-      // 3. Dismiss first-time tap hint overlay if visible
-      if (showTapHint) {
-        setShowTapHint(false);
-        return true;
-      }
-      // 4. Reset zoom to 100% if zoomed in
-      if (zoomLevel > 100) {
-        setZoomLevel(100);
-        setPanOffset({ x: 0, y: 0 });
-        return true;
-      }
-      // 5. Exit reader and return to previous position
-      onClose();
-      return true;
-    });
-
-    return () => unregister();
-  }, [showControlsModal, showBookmarksModal, showTapHint, zoomLevel, onClose]);
-
-  // Pre-seed cache with pre-extracted pages if available
-  useEffect(() => {
-    if (book.pages && book.pages.length > 0) {
-      book.pages.forEach((pgUrl, idx) => {
-        if (pgUrl) pageCacheRef.current.set(idx + 1, pgUrl);
-      });
-      setCacheVersion((v) => v + 1);
-    }
-  }, [book.pages]);
-
-  // Pre-load fileData once to avoid querying IndexedDB on every page turn
-  useEffect(() => {
-    let isMounted = true;
-    if (!fileDataRef.current) {
-      db.books.get(book.id).then((stored) => {
-        if (isMounted && stored?.fileData) {
-          fileDataRef.current = stored.fileData;
-          setCacheVersion((v) => v + 1);
-        }
-      });
-    }
     return () => {
       isMounted = false;
     };
   }, [book.id]);
 
-  // Resilient non-blocking background page preloader (5-page warm window)
+  // Subscribe to LRU cache notifications for this book
+  useEffect(() => {
+    return subscribeToBookCache(book.id, () => {
+      setCacheVersion((v) => v + 1);
+    });
+  }, [book.id]);
+
+  // Mobile Back Button / Gesture Navigation Handler (registered ONCE per mount — no history leak!)
+  const backStateRef = useRef({
+    showControlsModal,
+    showBookmarksModal,
+    showTapHint,
+    zoomLevel,
+    onClose,
+    resetZoom,
+  });
+  backStateRef.current = {
+    showControlsModal,
+    showBookmarksModal,
+    showTapHint,
+    zoomLevel,
+    onClose,
+    resetZoom,
+  };
+
+  useEffect(() => {
+    pushNavigationEntry();
+    const unregister = registerBackHandler(() => {
+      const state = backStateRef.current;
+      if (state.showControlsModal) {
+        setShowControlsModal(false);
+        return true;
+      }
+      if (state.showBookmarksModal) {
+        setShowBookmarksModal(false);
+        return true;
+      }
+      if (state.showTapHint) {
+        setShowTapHint(false);
+        return true;
+      }
+      if (state.zoomLevel > 100) {
+        state.resetZoom();
+        return true;
+      }
+      state.onClose();
+      return true;
+    });
+
+    return () => unregister();
+  }, []);
+
+  // Prioritized non-blocking background page preloader
   useEffect(() => {
     if (book.format === 'epub') return;
+    const fileData = fileDataRef.current;
+    if (!fileData) return;
 
-    const fileData = fileDataRef.current || (book as any).fileData;
-    if (!fileData) {
-      db.books.get(book.id).then((stored) => {
-        if (stored?.fileData) {
-          fileDataRef.current = stored.fileData;
-          setCacheVersion((v) => v + 1);
-        }
-      });
-      return;
-    }
+    const preferredType = book.format === 'pdf' ? 'pdf' : undefined;
+    const radius = effectiveReadingMode === 'vertical' ? 3 : 2;
+    preloadBookPages(book.id, fileData, currentPage, safeTotalPages, preferredType, radius);
+  }, [book.id, currentPage, book.format, safeTotalPages, fileDataReady, effectiveReadingMode]);
 
-    // Preload current, adjacent, and 2-step lookaheads (both advancing and going back)
-    const pagesToLoad: number[] = [
-      currentPage,
-      currentPage + 1,
-      currentPage - 1,
-      currentPage + 2,
-      currentPage - 2,
-    ].filter((p) => p >= 1 && p <= book.totalPages);
-
-    pagesToLoad.forEach((p) => {
-      if (pageCacheRef.current.has(p) || activeLoadsRef.current.has(p)) return;
-
-      activeLoadsRef.current.add(p);
-      renderDocumentPage(
-        book.id,
-        fileData,
-        p,
-        book.format === 'pdf' ? 'pdf' : undefined
-      )
-        .then((url) => {
-          activeLoadsRef.current.delete(p);
-          if (url) {
-            pageCacheRef.current.set(p, url);
-            setCacheVersion((v) => v + 1);
-          }
-        })
-        .catch((err) => {
-          activeLoadsRef.current.delete(p);
-          console.warn(`Error rendering page ${p}:`, err);
-        });
-    });
-  }, [book.id, currentPage, book.format, book.totalPages]);
-
-  // Clean up cached resources when unmounting
+  // Clean up cached resources and timers on unmount / book switch
   useEffect(() => {
     return () => {
-      if (transitionTimeoutRef.current) clearTimeout(transitionTimeoutRef.current);
       if (rafId.current) cancelAnimationFrame(rafId.current);
-      activeLoadsRef.current.clear();
-      pageCacheRef.current.clear();
+      if (filterToastTimerRef.current) clearTimeout(filterToastTimerRef.current);
+      if (bookmarkToastTimerRef.current) clearTimeout(bookmarkToastTimerRef.current);
+      if (leftHandedToastTimerRef.current) clearTimeout(leftHandedToastTimerRef.current);
+      if (centerTapTimerRef.current) clearTimeout(centerTapTimerRef.current);
+      if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
       cleanupBookResources(book.id);
     };
   }, [book.id]);
 
+  // Keep theme in sync with settings
+  useEffect(() => {
+    if (settings.defaultTheme && settings.defaultTheme !== theme) {
+      setTheme(settings.defaultTheme);
+    }
+  }, [settings.defaultTheme]);
+
+  // Synchronously position carousel track on page change and animate smoothly on GPU
+  useLayoutEffect(() => {
+    if (book.format === 'epub' || effectiveReadingMode === 'vertical') {
+      pendingSlideRef.current = null;
+      return;
+    }
+
+    const slide = pendingSlideRef.current;
+    pendingSlideRef.current = null;
+
+    if (!slide || slide.startX === 0 || slide.durationMs <= 0) {
+      applyTrackTransform(0, 'none');
+      return;
+    }
+
+    const el = trackRef.current;
+    if (!el) return;
+
+    applyTrackTransform(slide.startX, 'none');
+    void el.offsetWidth;
+    applyTrackTransform(
+      0,
+      `transform ${slide.durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
+    );
+  }, [currentPage, effectiveReadingMode, book.format, applyTrackTransform]);
+
+  const scrollToVerticalPage = useCallback((targetPage: number) => {
+    const pageEl = verticalPageRefs.current.get(targetPage);
+    if (!pageEl) return;
+
+    programmaticScrollRef.current = true;
+    if (programmaticScrollTimerRef.current) {
+      clearTimeout(programmaticScrollTimerRef.current);
+    }
+    pageEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+    programmaticScrollTimerRef.current = setTimeout(() => {
+      programmaticScrollRef.current = false;
+    }, 180);
+  }, []);
+
+  // Track visible page automatically while scrolling in vertical Webtoon mode
+  useEffect(() => {
+    if (book.format === 'epub' || effectiveReadingMode !== 'vertical') return;
+    const root = verticalScrollRef.current;
+    if (!root || typeof IntersectionObserver === 'undefined') return;
+
+    const visibleRatios = new Map<number, number>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (programmaticScrollRef.current) return;
+
+        for (const entry of entries) {
+          const pageAttr = (entry.target as HTMLElement).dataset.page;
+          const pageNum = pageAttr ? Number(pageAttr) : NaN;
+          if (!Number.isFinite(pageNum)) continue;
+          if (entry.isIntersecting) {
+            visibleRatios.set(pageNum, entry.intersectionRatio);
+          } else {
+            visibleRatios.delete(pageNum);
+          }
+        }
+
+        if (visibleRatios.size === 0) return;
+
+        let bestPage = currentPageRef.current;
+        let bestRatio = -1;
+        for (const [pageNum, ratio] of visibleRatios.entries()) {
+          if (ratio > bestRatio) {
+            bestRatio = ratio;
+            bestPage = pageNum;
+          }
+        }
+
+        if (bestPage !== currentPageRef.current) {
+          currentPageRef.current = bestPage;
+          setCurrentPage(bestPage);
+          onUpdateProgress(book.id, bestPage);
+        }
+      },
+      {
+        root,
+        threshold: [0.15, 0.35, 0.6, 0.85],
+      }
+    );
+
+    verticalPageRefs.current.forEach((el) => observer.observe(el));
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [book.id, book.format, effectiveReadingMode, safeTotalPages, onUpdateProgress]);
+
+  // Unified page turn / jump handler
+  const commitPageChange = useCallback(
+    (
+      targetPage: number,
+      options?: {
+        animate?: boolean;
+        liveTrackX?: number;
+        releaseVelocity?: number;
+        scrollVertical?: boolean;
+      }
+    ) => {
+      const next = clampPage(targetPage, safeTotalPages);
+      const prev = currentPageRef.current;
+      const viewportWidth = getViewportWidth();
+      const reduced = prefersReducedMotion();
+
+      if (next === prev) {
+        if (book.format !== 'epub' && effectiveReadingMode !== 'vertical') {
+          applyTrackTransform(
+            0,
+            reduced ? 'none' : 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)'
+          );
+        }
+        return;
+      }
+
+      if (zoomLevelRef.current > 100) {
+        resetZoom();
+      }
+
+      if (book.format === 'epub') {
+        pendingSlideRef.current = null;
+        currentPageRef.current = next;
+        setCurrentPage(next);
+        onUpdateProgress(book.id, next);
+        if (epubScrollRef.current) {
+          epubScrollRef.current.scrollTop = 0;
+        }
+        return;
+      }
+
+      if (effectiveReadingMode === 'vertical') {
+        pendingSlideRef.current = null;
+        currentPageRef.current = next;
+        setCurrentPage(next);
+        onUpdateProgress(book.id, next);
+        if (options?.scrollVertical !== false) {
+          requestAnimationFrame(() => scrollToVerticalPage(next));
+        }
+        return;
+      }
+
+      const isAdjacent = Math.abs(next - prev) === 1;
+      if (options?.animate && isAdjacent && !reduced) {
+        const liveX =
+          options.liveTrackX !== undefined ? options.liveTrackX : readLiveTrackX();
+        const startX = computeTransitionStartTrackX(
+          effectiveReadingMode,
+          prev,
+          next,
+          viewportWidth,
+          liveX
+        );
+        const remaining =
+          Math.abs(startX) > 0 ? Math.abs(startX) : viewportWidth;
+        const durationMs = computeSettleDurationMs(
+          remaining,
+          viewportWidth,
+          options.releaseVelocity ?? 0,
+          reduced
+        );
+        pendingSlideRef.current = { startX, durationMs };
+      } else {
+        pendingSlideRef.current = { startX: 0, durationMs: 0 };
+      }
+
+      currentPageRef.current = next;
+      setCurrentPage(next);
+      onUpdateProgress(book.id, next);
+    },
+    [
+      safeTotalPages,
+      getViewportWidth,
+      prefersReducedMotion,
+      book.format,
+      book.id,
+      effectiveReadingMode,
+      applyTrackTransform,
+      resetZoom,
+      onUpdateProgress,
+      scrollToVerticalPage,
+      readLiveTrackX,
+    ]
+  );
+
   const handleReadingModeChange = (newMode: ReadingMode) => {
-    setReadingMode(newMode);
-    db.books.update(book.id, { readingMode: newMode }).catch(console.error);
+    const normalizedMode: ReadingMode =
+      book.format === 'epub' && newMode === 'vertical' ? 'ltr' : newMode;
+    setReadingMode(normalizedMode);
+    pendingSlideRef.current = null;
+    applyTrackTransform(0, 'none');
+    if (onUpdateReadingMode) {
+      onUpdateReadingMode(book.id, normalizedMode);
+    } else {
+      db.books.update(book.id, { readingMode: normalizedMode }).catch(console.error);
+    }
   };
 
   const isCurrentPageBookmarked = bookmarks.some((b) => b.page === currentPage);
@@ -270,7 +592,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         console.error('Error adding bookmark:', err);
       }
     }
-    setTimeout(() => setBookmarkToast(null), 2000);
+    if (bookmarkToastTimerRef.current) clearTimeout(bookmarkToastTimerRef.current);
+    bookmarkToastTimerRef.current = setTimeout(() => setBookmarkToast(null), 2000);
   };
 
   const handleDeleteBookmark = async (bmId?: number, e?: React.MouseEvent) => {
@@ -284,23 +607,40 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  // Touch Gestures: Pinch-to-zoom, Pan, Double-Tap, and Fluid Swipe
+  // Touch Gestures: Pinch-to-zoom, 1:1 GPU Pan & Swipe, and Non-colliding Tap Navigation
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (showTapHint || showControlsModal || showBookmarksModal) return;
+
     const target = e.target as HTMLElement;
     if (target.closest('.hud-element')) return;
+
+    if (rafId.current) {
+      cancelAnimationFrame(rafId.current);
+      rafId.current = null;
+    }
 
     // 1. Two-finger Pinch to Zoom
     if (e.touches.length === 2) {
       isPinching.current = true;
       isSwiping.current = false;
-      setIsDragging(false);
-      setDragOffset(0);
+      isDraggingRef.current = false;
+      isPanningRef.current = false;
+      gestureAxisRef.current = 'none';
+
+      if (centerTapTimerRef.current) {
+        clearTimeout(centerTapTimerRef.current);
+        centerTapTimerRef.current = null;
+      }
+
+      if (book.format !== 'epub' && effectiveReadingMode !== 'vertical') {
+        applyTrackTransform(0, 'none');
+      }
 
       const t1 = e.touches[0];
       const t2 = e.touches[1];
       const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
       initialPinchDist.current = dist;
-      initialPinchZoom.current = zoomLevel;
+      initialPinchZoom.current = zoomLevelRef.current;
       return;
     }
 
@@ -311,17 +651,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       touchStartY.current = e.touches[0].clientY;
       touchStartTime.current = Date.now();
       isSwiping.current = false;
+      gestureAxisRef.current = 'none';
 
-      if (zoomLevel > 100) {
+      if (zoomLevelRef.current > 100) {
+        isPanningRef.current = true;
         lastPanStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-        panStartOffset.current = { ...panOffset };
-      } else {
-        setIsDragging(true);
+        panStartOffset.current = { ...panOffsetRef.current };
+      } else if (book.format !== 'epub' && effectiveReadingMode !== 'vertical') {
+        // Catch any in-flight track animation seamlessly at its exact current pixel
+        const liveX = readLiveTrackX();
+        applyTrackTransform(liveX, 'none');
+        dragBaseOffsetRef.current = liveX;
+        isDraggingRef.current = true;
       }
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
+    if (showTapHint || showControlsModal || showBookmarksModal) return;
+
     // 1. PINCH TO ZOOM (2 fingers)
     if (e.touches.length === 2 && isPinching.current && initialPinchDist.current > 0) {
       const t1 = e.touches[0];
@@ -330,9 +678,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const scale = dist / initialPinchDist.current;
       const rawZoom = initialPinchZoom.current * scale;
       const clampedZoom = Math.min(Math.max(100, Math.round(rawZoom)), 350);
+      zoomLevelRef.current = clampedZoom;
       setZoomLevel(clampedZoom);
       if (clampedZoom === 100) {
-        setPanOffset({ x: 0, y: 0 });
+        const zero = { x: 0, y: 0 };
+        panOffsetRef.current = zero;
+        setPanOffset(zero);
       }
       return;
     }
@@ -344,36 +695,50 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const diffX = clientX - touchStartX.current;
       const diffY = clientY - touchStartY.current;
 
-      // When zoomed in: PAN THE ZOOMED IMAGE
-      if (zoomLevel > 100) {
+      // When zoomed in: pan smoothly via DOM ref without per-frame React re-render
+      if (zoomLevelRef.current > 100) {
         if (Math.abs(diffX) > 4 || Math.abs(diffY) > 4) {
           isSwiping.current = true;
           const deltaX = clientX - lastPanStart.current.x;
           const deltaY = clientY - lastPanStart.current.y;
-          const maxPanX = (window.innerWidth * (zoomLevel / 100 - 1)) / 1.5;
-          const maxPanY = (window.innerHeight * (zoomLevel / 100 - 1)) / 1.5;
+          const vpW = typeof window !== 'undefined' ? window.innerWidth : 390;
+          const vpH = typeof window !== 'undefined' ? window.innerHeight : 844;
+          const maxPanX = (vpW * (zoomLevelRef.current / 100 - 1)) / 1.5;
+          const maxPanY = (vpH * (zoomLevelRef.current / 100 - 1)) / 1.5;
 
           const newX = Math.min(Math.max(-maxPanX, panStartOffset.current.x + deltaX), maxPanX);
           const newY = Math.min(Math.max(-maxPanY, panStartOffset.current.y + deltaY), maxPanY);
+          panOffsetRef.current = { x: newX, y: newY };
 
-          setPanOffset({ x: newX, y: newY });
+          if (zoomWrapperRef.current) {
+            zoomWrapperRef.current.style.transition = 'none';
+            zoomWrapperRef.current.style.transform = `translate3d(${newX}px, ${newY}px, 0px) scale(${zoomLevelRef.current / 100})`;
+          }
         }
         return;
       }
 
-      // When normal zoom (100%): SLIDE PAGES IN PAGINATED MODE
-      if (readingMode !== 'vertical') {
-        if (Math.abs(diffX) > 6) {
+      // When normal zoom (100%): 1:1 GPU drag on paginated track
+      if (book.format !== 'epub' && effectiveReadingMode !== 'vertical' && isDraggingRef.current) {
+        const nextAxis = lockGestureAxis(diffX, diffY, gestureAxisRef.current);
+        gestureAxisRef.current = nextAxis;
+
+        if (nextAxis === 'horizontal') {
           isSwiping.current = true;
-          // Dampen edge drag
-          const atStart = currentPage <= 1 && (readingMode === 'rtl' ? diffX < 0 : diffX > 0);
-          const atEnd = currentPage >= book.totalPages && (readingMode === 'rtl' ? diffX > 0 : diffX < 0);
-          const dampFactor = atStart || atEnd ? 0.25 : 1;
-          const newOffset = diffX * dampFactor;
+          const viewportWidth = getViewportWidth();
+          const damped = computeRubberBandOffset(
+            diffX,
+            currentPageRef.current,
+            safeTotalPages,
+            effectiveReadingMode,
+            viewportWidth
+          );
+          const nextOffset = dragBaseOffsetRef.current + damped;
 
           if (rafId.current) cancelAnimationFrame(rafId.current);
           rafId.current = requestAnimationFrame(() => {
-            setDragOffset(newOffset);
+            rafId.current = null;
+            applyTrackTransform(nextOffset, 'none');
           });
         }
       } else if (Math.abs(diffX) > 15 || Math.abs(diffY) > 15) {
@@ -382,16 +747,42 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    setIsDragging(false);
+  const finishTouchInteraction = (e: React.TouchEvent, isCancelled: boolean) => {
+    // Always cancel pending rAF so it can never overwrite release transform
+    if (rafId.current) {
+      cancelAnimationFrame(rafId.current);
+      rafId.current = null;
+    }
 
+    isDraggingRef.current = false;
+    lastTouchEndTimeRef.current = Date.now();
+
+    if (showTapHint || showControlsModal || showBookmarksModal) return;
+
+    // Handle transition from 2-finger pinch to 1-finger pan or release
     if (isPinching.current) {
+      if (e.touches.length === 1 && !isCancelled) {
+        isPinching.current = false;
+        initialPinchDist.current = 0;
+        if (zoomLevelRef.current < 115) {
+          resetZoom();
+        } else {
+          // Re-sync pan baseline to the remaining finger to avoid pan jump
+          const rem = e.touches[0];
+          touchStartX.current = rem.clientX;
+          touchStartY.current = rem.clientY;
+          lastPanStart.current = { x: rem.clientX, y: rem.clientY };
+          panStartOffset.current = { ...panOffsetRef.current };
+          isPanningRef.current = true;
+        }
+        return;
+      }
+
       if (e.touches.length < 2) {
         isPinching.current = false;
         initialPinchDist.current = 0;
-        if (zoomLevel < 115) {
-          setZoomLevel(100);
-          setPanOffset({ x: 0, y: 0 });
+        if (zoomLevelRef.current < 115) {
+          resetZoom();
         }
       }
       return;
@@ -399,7 +790,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     const target = e.target as HTMLElement;
     if (target.closest('.hud-element')) {
-      setDragOffset(0);
+      if (book.format !== 'epub' && effectiveReadingMode !== 'vertical') {
+        applyTrackTransform(0, 'none');
+      }
+      return;
+    }
+
+    if (isCancelled) {
+      isPanningRef.current = false;
+      isSwiping.current = false;
+      gestureAxisRef.current = 'none';
+      if (book.format !== 'epub' && effectiveReadingMode !== 'vertical') {
+        applyTrackTransform(
+          0,
+          prefersReducedMotion() ? 'none' : 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)'
+        );
+      }
       return;
     }
 
@@ -408,88 +814,154 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const endY = e.changedTouches[0].clientY;
       const deltaX = endX - touchStartX.current;
       const deltaY = endY - touchStartY.current;
-      const elapsed = Date.now() - touchStartTime.current;
+      const elapsed = Math.max(1, Date.now() - touchStartTime.current);
       const moveDist = Math.hypot(deltaX, deltaY);
       const now = Date.now();
+      const viewportWidth = getViewportWidth();
+      const rectLeft = containerRef.current?.getBoundingClientRect().left ?? 0;
+      const relativeX = (endX - rectLeft) / Math.max(1, viewportWidth);
 
-      // Double-tap to toggle zoom (100% <-> 200%)
-      if (moveDist < 15 && elapsed < 280) {
-        if (now - lastTapTime.current < 280) {
-          lastTapTime.current = 0;
-          touchTapHandled.current = true;
-          if (zoomLevel > 100) {
-            setZoomLevel(100);
-            setPanOffset({ x: 0, y: 0 });
-          } else {
-            setZoomLevel(200);
-            setPanOffset({ x: 0, y: 0 });
-          }
-          setDragOffset(0);
-          return;
-        }
-        lastTapTime.current = now;
-      }
-
-      // If zoomed in: do not turn pages; finish panning
-      if (zoomLevel > 100) {
+      // Commit zoom pan offset once at gesture end
+      if (zoomLevelRef.current > 100 && isSwiping.current) {
+        isPanningRef.current = false;
+        setPanOffset(panOffsetRef.current);
         setTimeout(() => {
           isSwiping.current = false;
-        }, 80);
+        }, 60);
         return;
       }
+      isPanningRef.current = false;
 
-      // Direct Touch Tap Navigation (Zero latency, no dropped taps)
-      if (moveDist < 12 && elapsed < 280) {
-        touchTapHandled.current = true;
-        setDragOffset(0);
-        triggerTapNavigation(endX);
-        return;
-      }
+      // Tap handling (zero collision between rapid lateral page turns & center double-tap zoom)
+      if (moveDist < 12 && elapsed < 280 && gestureAxisRef.current !== 'horizontal') {
+        const isCenterTap =
+          zoomLevelRef.current > 100 ||
+          effectiveReadingMode === 'vertical' ||
+          book.format === 'epub' ||
+          (relativeX > 0.3 && relativeX < 0.7);
 
-      // Horizontal swipe to turn pages (responsive threshold with fluid glide)
-      if (readingMode !== 'vertical') {
-        const isHorizontal = Math.abs(deltaX) > Math.abs(deltaY) * 0.8;
-        const isFlick = Math.abs(deltaX) > 22 && elapsed < 320;
-        const isSwipe = Math.abs(deltaX) > 38;
+        if (!isCenterTap) {
+          // Lateral tap: never delay or trigger zoom, even on rapid double/triple taps
+          lastTapTime.current = 0;
+          if (centerTapTimerRef.current) {
+            clearTimeout(centerTapTimerRef.current);
+            centerTapTimerRef.current = null;
+          }
 
-        if (isHorizontal && (isFlick || isSwipe)) {
-          if (readingMode === 'rtl') {
-            // Manga RTL: swiping right advances (brings left panel), swiping left goes back (brings right panel)
-            if (deltaX > 0 && currentPage < book.totalPages) {
-              animatedPageChange(currentPage + 1, 'right');
-              return;
-            } else if (deltaX < 0 && currentPage > 1) {
-              animatedPageChange(currentPage - 1, 'left');
-              return;
+          const action = resolveTapAction({
+            relativeX,
+            readingMode: effectiveReadingMode,
+            invertTapZones: Boolean(settings.invertTapZones),
+            zoomLevel: zoomLevelRef.current,
+            currentPage: currentPageRef.current,
+            totalPages: safeTotalPages,
+            isDoubleTap: false,
+          });
+
+          if (action.type === 'turn-page' && action.targetPage !== undefined) {
+            commitPageChange(action.targetPage, {
+              animate: true,
+              liveTrackX: currentDragOffsetRef.current,
+            });
+          } else {
+            applyTrackTransform(
+              0,
+              prefersReducedMotion() ? 'none' : 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1)'
+            );
+          }
+          return;
+        }
+
+        // Center zone (or zoomed / vertical / epub): double-tap zooms, single-tap toggles HUD
+        const isDoubleTap = now - lastTapTime.current < 260;
+        if (isDoubleTap) {
+          lastTapTime.current = 0;
+          if (centerTapTimerRef.current) {
+            clearTimeout(centerTapTimerRef.current);
+            centerTapTimerRef.current = null;
+          }
+
+          if (book.format !== 'epub') {
+            if (zoomLevelRef.current > 100) {
+              resetZoom();
+            } else {
+              zoomLevelRef.current = 200;
+              setZoomLevel(200);
+              const zero = { x: 0, y: 0 };
+              panOffsetRef.current = zero;
+              setPanOffset(zero);
             }
           } else {
-            // LTR / Comic / PDF: swiping left advances (brings right panel), swiping right goes back (brings left panel)
-            if (deltaX < 0 && currentPage < book.totalPages) {
-              animatedPageChange(currentPage + 1, 'left');
-              return;
-            } else if (deltaX > 0 && currentPage > 1) {
-              animatedPageChange(currentPage - 1, 'right');
-              return;
-            }
+            setShowHUD((prev) => !prev);
           }
+          return;
         }
+
+        lastTapTime.current = now;
+        if (centerTapTimerRef.current) {
+          clearTimeout(centerTapTimerRef.current);
+        }
+        if (book.format === 'epub') {
+          setShowHUD((prev) => !prev);
+        } else {
+          centerTapTimerRef.current = setTimeout(() => {
+            centerTapTimerRef.current = null;
+            setShowHUD((prev) => !prev);
+          }, 220);
+        }
+        return;
       }
 
-      setDragOffset(0);
+      // Swipe evaluation for paginated modes
+      if (book.format !== 'epub' && effectiveReadingMode !== 'vertical') {
+        const decision = evaluateSwipeRelease({
+          deltaX,
+          deltaY,
+          elapsedMs: elapsed,
+          viewportWidth,
+          currentPage: currentPageRef.current,
+          totalPages: safeTotalPages,
+          readingMode: effectiveReadingMode,
+          axis: gestureAxisRef.current,
+          reducedMotion: prefersReducedMotion(),
+        });
+
+        gestureAxisRef.current = 'none';
+
+        if (decision.shouldTurn) {
+          const releaseVelocity = deltaX / elapsed;
+          commitPageChange(decision.targetPage, {
+            animate: true,
+            liveTrackX: currentDragOffsetRef.current,
+            releaseVelocity,
+          });
+          isSwiping.current = false;
+          return;
+        }
+
+        applyTrackTransform(
+          0,
+          decision.durationMs === 0
+            ? 'none'
+            : `transform ${decision.durationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
+        );
+      } else if (book.format === 'epub' && Math.abs(deltaX) > 45 && Math.abs(deltaX) > Math.abs(deltaY) * 1.2) {
+        const deltaPage =
+          effectiveReadingMode === 'rtl' ? (deltaX > 0 ? 1 : -1) : deltaX < 0 ? 1 : -1;
+        commitPageChange(currentPageRef.current + deltaPage);
+      }
+
+      gestureAxisRef.current = 'none';
       setTimeout(() => {
         isSwiping.current = false;
       }, 60);
-    } else {
-      setDragOffset(0);
+    } else if (book.format !== 'epub' && effectiveReadingMode !== 'vertical') {
+      applyTrackTransform(0, 'none');
     }
   };
 
-  // Keep theme in sync with settings
-  useEffect(() => {
-    if (settings.defaultTheme && settings.defaultTheme !== theme) {
-      setTheme(settings.defaultTheme);
-    }
-  }, [settings.defaultTheme]);
+  const handleTouchEnd = (e: React.TouchEvent) => finishTouchInteraction(e, false);
+  const handleTouchCancel = (e: React.TouchEvent) => finishTouchInteraction(e, true);
 
   const handleThemeSelect = (newTheme: ReaderTheme) => {
     setTheme(newTheme);
@@ -505,188 +977,128 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         ? 'Filtro protector activado (Luz cálida)'
         : 'Filtro protector desactivado'
     );
-    setTimeout(() => {
+    if (filterToastTimerRef.current) clearTimeout(filterToastTimerRef.current);
+    filterToastTimerRef.current = setTimeout(() => {
       setFilterToast(null);
     }, 2200);
   };
 
-  // Sync progress back
-  const handlePageChange = (newPage: number) => {
-    if (newPage < 1 || newPage > book.totalPages) return;
-    setCurrentPage(newPage);
-    onUpdateProgress(book.id, newPage);
-  };
-
-  // Fast completion helper when user triggers rapid successive page flips
-  const completeTransitionImmediately = () => {
-    if (transitionTimeoutRef.current) {
-      clearTimeout(transitionTimeoutRef.current);
-      transitionTimeoutRef.current = null;
-    }
-    if (pendingTargetPage.current !== null) {
-      const target = pendingTargetPage.current;
-      pendingTargetPage.current = null;
-      setIsInstantReset(true);
-      handlePageChange(target);
-      setDragOffset(0);
-      isTransitioning.current = false;
-    }
-  };
-
-  // Smooth sliding animation for page changes (both on swipe and tap)
-  const animatedPageChange = (targetPage: number, direction: 'left' | 'right') => {
-    if (targetPage < 1 || targetPage > book.totalPages) return;
-
-    // If an animation is in-flight, immediately commit it and start next turn without dropped taps
-    if (isTransitioning.current) {
-      completeTransitionImmediately();
-    }
-
-    isTransitioning.current = true;
-    pendingTargetPage.current = targetPage;
-    setIsDragging(false);
-
-    // Exact viewport width from container ref or window
-    const viewportWidth = containerRef.current?.clientWidth || window.innerWidth;
-
-    // direction 'right' = pulling content from the left (incoming left panel)
-    // direction 'left' = pulling content from the right (incoming right panel)
-    const targetOffset = direction === 'right' ? viewportWidth : -viewportWidth;
-    setDragOffset(targetOffset);
-
-    transitionTimeoutRef.current = setTimeout(() => {
-      completeTransitionImmediately();
-      requestAnimationFrame(() => {
-        setIsInstantReset(false);
-      });
-    }, 220);
-  };
-
-  // Unified tap navigation logic
-  const triggerTapNavigation = (clickX: number) => {
-    if (zoomLevel > 100) {
-      setShowHUD((prev) => !prev);
-      return;
-    }
-
-    const width = window.innerWidth;
-
-    // Center zone (middle 40%) toggles HUD
-    if (clickX > width * 0.3 && clickX < width * 0.7) {
-      setShowHUD((prev) => !prev);
-      return;
-    }
-
-    // Left or Right tap
-    const isLeft = clickX <= width * 0.3;
-    const isRight = clickX >= width * 0.7;
-    const isLeftHanded = Boolean(settings.invertTapZones);
-
-    if (readingMode === 'rtl') {
-      // Manga mode:
-      // Normal: Left = Next (Avanzar, brings left panel), Right = Prev (Atrás, brings right panel)
-      // Left-Handed (Invertido): Left = Prev, Right = Next
-      if (isLeftHanded) {
-        if (isLeft) animatedPageChange(currentPage - 1, 'left');
-        if (isRight) animatedPageChange(currentPage + 1, 'right');
-      } else {
-        if (isLeft) animatedPageChange(currentPage + 1, 'right');
-        if (isRight) animatedPageChange(currentPage - 1, 'left');
-      }
-    } else {
-      // Standard LTR mode (Libros, Cómics, PDF):
-      // Normal: Left = Prev (Atrás, brings left panel), Right = Next (Avanzar, brings right panel)
-      // Left-Handed (Invertido): Left = Next, Right = Prev
-      if (isLeftHanded) {
-        if (isLeft) animatedPageChange(currentPage + 1, 'left');
-        if (isRight) animatedPageChange(currentPage - 1, 'right');
-      } else {
-        if (isLeft) animatedPageChange(currentPage - 1, 'right');
-        if (isRight) animatedPageChange(currentPage + 1, 'left');
-      }
-    }
-  };
-
-  // Mouse click tap handler for desktop
+  // Mouse click tap handler for desktop (ignores synthetic clicks after touch)
   const handleTapZone = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (showTapHint || showControlsModal || showBookmarksModal) return;
+
     const target = e.target as HTMLElement;
     if (target.closest('.hud-element')) return;
 
-    // If already handled by touchEnd, ignore synthetic mouse click
-    if (touchTapHandled.current) {
-      touchTapHandled.current = false;
+    if (shouldIgnoreSyntheticClick(lastTouchEndTimeRef.current, Date.now())) {
       return;
     }
 
     if (isSwiping.current) return;
 
-    triggerTapNavigation(e.clientX);
+    const viewportWidth = getViewportWidth();
+    const rectLeft = containerRef.current?.getBoundingClientRect().left ?? 0;
+    const relativeX = (e.clientX - rectLeft) / Math.max(1, viewportWidth);
+
+    const action = resolveTapAction({
+      relativeX,
+      readingMode: effectiveReadingMode,
+      invertTapZones: Boolean(settings.invertTapZones),
+      zoomLevel: zoomLevelRef.current,
+      currentPage: currentPageRef.current,
+      totalPages: safeTotalPages,
+      isDoubleTap: false,
+    });
+
+    if (action.type === 'toggle-hud') {
+      setShowHUD((prev) => !prev);
+    } else if (action.type === 'turn-page' && action.targetPage !== undefined) {
+      commitPageChange(action.targetPage, { animate: true });
+    }
   };
 
-  // Keyboard navigation
+  // Keyboard navigation respecting modals and inputs
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+
+      if (showControlsModal || showBookmarksModal || showTapHint) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (showControlsModal) setShowControlsModal(false);
+          else if (showBookmarksModal) setShowBookmarksModal(false);
+          else if (showTapHint) setShowTapHint(false);
+        }
+        return;
+      }
+
       if (e.key === 'ArrowRight') {
-        readingMode === 'rtl'
-          ? handlePageChange(currentPage - 1)
-          : handlePageChange(currentPage + 1);
+        e.preventDefault();
+        const delta = effectiveReadingMode === 'rtl' ? -1 : 1;
+        commitPageChange(currentPageRef.current + delta, {
+          animate: book.format !== 'epub' && effectiveReadingMode !== 'vertical',
+        });
       } else if (e.key === 'ArrowLeft') {
-        readingMode === 'rtl'
-          ? handlePageChange(currentPage + 1)
-          : handlePageChange(currentPage - 1);
+        e.preventDefault();
+        const delta = effectiveReadingMode === 'rtl' ? 1 : -1;
+        commitPageChange(currentPageRef.current + delta, {
+          animate: book.format !== 'epub' && effectiveReadingMode !== 'vertical',
+        });
       } else if (e.key === 'Escape') {
-        onClose();
+        e.preventDefault();
+        if (zoomLevelRef.current > 100) {
+          resetZoom();
+        } else {
+          onClose();
+        }
       } else if (e.key === ' ') {
+        e.preventDefault();
         setShowHUD((prev) => !prev);
       }
     };
+
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentPage, readingMode]);
+  }, [
+    effectiveReadingMode,
+    book.format,
+    showControlsModal,
+    showBookmarksModal,
+    showTapHint,
+    commitPageChange,
+    resetZoom,
+    onClose,
+  ]);
 
-  // Mock text for EPUB/TXT
+  // Text content for EPUB/TXT
   const currentChapterText =
     book.textContent && book.textContent.length > 0
       ? book.textContent[(currentPage - 1) % book.textContent.length]
       : `Página ${currentPage} de ${book.title}. El contenido de este formato se adapta dinámicamente al tamaño de pantalla móvil, permitiendo una lectura cómoda con reflow de texto y sin cansar la vista.`;
 
-  // Visible pages for the interactive 3-panel sliding carousel (keyed by page number)
-  const visiblePages = useMemo(() => {
-    const list: number[] = [];
-    if (readingMode === 'rtl') {
-      if (currentPage < book.totalPages) list.push(currentPage + 1);
-      list.push(currentPage);
-      if (currentPage > 1) list.push(currentPage - 1);
-    } else {
-      if (currentPage > 1) list.push(currentPage - 1);
-      list.push(currentPage);
-      if (currentPage < book.totalPages) list.push(currentPage + 1);
-    }
-    return list;
-  }, [currentPage, book.totalPages, readingMode]);
+  // Visible pages for the interactive 3-panel sliding carousel
+  const visiblePages = useMemo(
+    () => getVisiblePages(currentPage, safeTotalPages, effectiveReadingMode),
+    [currentPage, safeTotalPages, effectiveReadingMode]
+  );
 
-  const getPanelTransform = (pageNum: number) => {
-    let basePercent = 0;
+  const verticalPageNumbers = useMemo(
+    () => Array.from({ length: safeTotalPages }, (_, idx) => idx + 1),
+    [safeTotalPages]
+  );
 
-    if (pageNum !== currentPage) {
-      if (readingMode === 'rtl') {
-        if (pageNum === currentPage + 1) basePercent = -100;
-        else if (pageNum === currentPage - 1) basePercent = 100;
-      } else {
-        if (pageNum === currentPage - 1) basePercent = -100;
-        else if (pageNum === currentPage + 1) basePercent = 100;
-      }
-    }
-
-    if (pageNum === currentPage) {
-      if (zoomLevel > 100) {
-        return `translate3d(${panOffset.x}px, ${panOffset.y}px, 0px) scale(${zoomLevel / 100})`;
-      }
-      return `translate3d(${dragOffset}px, 0px, 0px)`;
-    }
-
-    return `translate3d(calc(${basePercent}% + ${dragOffset}px), 0px, 0px)`;
-  };
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round((currentPage / safeTotalPages) * 100))
+  );
 
   return (
     <div
@@ -694,6 +1106,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
       data-theme={theme}
       style={{
         backgroundColor: 'var(--bg-primary)',
@@ -701,18 +1114,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }}
       className="fixed inset-0 z-50 flex flex-col select-none overflow-hidden transition-colors duration-200"
     >
-      {/* EYE COMFORT BLUE LIGHT WARM FILTER OVERLAY */}
-      <div
-        className="pointer-events-none fixed inset-0 z-20 transition-all duration-300 ease-in-out"
-        style={{
-          opacity: eyeComfort ? 1 : 0,
-          backgroundColor: `rgba(245, 158, 11, ${eyeComfortWarmth * 0.006})`,
-          backdropFilter: eyeComfort
-            ? `sepia(${eyeComfortWarmth * 1.3}%) brightness(${100 - eyeComfortWarmth * 0.25}%)`
-            : 'none',
-          mixBlendMode: 'multiply',
-        }}
-      />
+      {/* EYE COMFORT BLUE LIGHT WARM FILTER OVERLAY (mounted only when active) */}
+      {eyeComfort && (
+        <div
+          className="pointer-events-none fixed inset-0 z-20 transition-opacity duration-300 ease-in-out"
+          style={{
+            opacity: 1,
+            backgroundColor: `rgba(245, 158, 11, ${eyeComfortWarmth * 0.006})`,
+            backdropFilter: `sepia(${eyeComfortWarmth * 1.3}%) brightness(${100 - eyeComfortWarmth * 0.25}%)`,
+            mixBlendMode: 'multiply',
+          }}
+        />
+      )}
 
       {/* Toast Alert for Filter Toggle */}
       {filterToast && (
@@ -752,8 +1165,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              setZoomLevel(100);
-              setPanOffset({ x: 0, y: 0 });
+              resetZoom();
             }}
             className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-xs ml-0.5 active:scale-90"
             title="Restablecer zoom normal"
@@ -770,9 +1182,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             e.stopPropagation();
             setShowTapHint(false);
           }}
-          className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-fade-in"
+          className="hud-element absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-fade-in"
         >
           <div
+            onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: 'var(--bg-card)',
               borderColor: 'var(--border-subtle)',
@@ -791,7 +1204,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
             <div className="space-y-1">
               <h4 className="text-base font-medium" style={{ fontFamily: 'var(--font-serif)' }}>
-                {readingMode === 'rtl' ? 'Modo Manga (Derecha a Izquierda)' : 'Controles de Lectura'}
+                {effectiveReadingMode === 'rtl' ? 'Modo Manga (Derecha a Izquierda)' : 'Controles de Lectura'}
               </h4>
               {settings.invertTapZones && (
                 <div className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30">
@@ -808,7 +1221,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 className="p-2 rounded-xl border"
               >
                 <p style={{ color: 'var(--accent)' }} className="font-bold">
-                  {(readingMode === 'rtl' ? !settings.invertTapZones : settings.invertTapZones)
+                  {(effectiveReadingMode === 'rtl' ? !settings.invertTapZones : settings.invertTapZones)
                     ? 'Avanzar ➔'
                     : '◀ Atrás'}
                 </p>
@@ -838,7 +1251,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 className="p-2 rounded-xl border"
               >
                 <p style={{ color: 'var(--accent)' }} className="font-bold">
-                  {(readingMode === 'rtl' ? !settings.invertTapZones : settings.invertTapZones)
+                  {(effectiveReadingMode === 'rtl' ? !settings.invertTapZones : settings.invertTapZones)
                     ? '◀ Atrás'
                     : 'Avanzar ➔'}
                 </p>
@@ -967,7 +1380,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       </div>
 
       {/* READING VIEWPORT CANVAS */}
-      <div className="flex-1 flex items-center justify-center overflow-auto no-scrollbar relative w-full h-full">
+      <div
+        ref={book.format === 'epub' ? epubScrollRef : undefined}
+        className={`flex-1 flex items-center justify-center relative w-full h-full ${
+          book.format === 'epub' ? 'overflow-y-auto no-scrollbar items-start' : 'overflow-hidden'
+        }`}
+      >
         {/* TEXT BOOK / EPUB MODE */}
         {book.format === 'epub' && (
           <div
@@ -997,61 +1415,129 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               className="mt-12 pt-4 border-t flex items-center justify-between text-xs opacity-60"
             >
               <span>{book.title}</span>
-              <span>Pág. {currentPage} de {book.totalPages}</span>
+              <span>Pág. {currentPage} de {safeTotalPages}</span>
             </div>
           </div>
         )}
 
-        {/* WEBTOON VERTICAL SCROLL MODE */}
-        {readingMode === 'vertical' && (
-          <div className="w-full max-w-lg min-h-full py-16 flex flex-col items-center">
-            {book.pages?.map((pgUrl, idx) => (
-              <img
-                key={idx}
-                src={pgUrl}
-                alt={`Panel ${idx + 1}`}
-                className="w-full object-contain block shadow-lg"
-                loading="lazy"
-              />
-            )) || (
-              <img
-                src={getPageUrl(1) || book.coverUrl}
-                alt="Webtoon panel"
-                className="w-full object-contain"
-              />
-            )}
-            <div className="py-8 text-center text-xs opacity-60">
-              Fin del capítulo cargado • Desliza hacia arriba para continuar
-            </div>
-          </div>
-        )}
-
-        {/* MANGA / COMIC / PDF INTERACTIVE SLIDING CAROUSEL */}
-        {(book.format === 'manga' || book.format === 'comic' || book.format === 'pdf') &&
-          readingMode !== 'vertical' && (
+        {/* WEBTOON / VERTICAL CONTINUOUS SCROLL MODE (only for visual formats) */}
+        {book.format !== 'epub' && effectiveReadingMode === 'vertical' && (
+          <div
+            ref={verticalScrollRef}
+            className="w-full h-full overflow-y-auto no-scrollbar flex flex-col items-center"
+          >
             <div
-              ref={containerRef}
-              className="relative w-full h-full flex items-center justify-center select-none touch-none overflow-hidden"
-              style={{ touchAction: 'none' }}
+              ref={zoomWrapperRef}
+              className="w-full max-w-lg py-16 flex flex-col items-center"
+              style={{
+                transform:
+                  zoomLevel > 100
+                    ? `translate3d(${panOffset.x}px, ${panOffset.y}px, 0px) scale(${zoomLevel / 100})`
+                    : 'none',
+                transformOrigin: 'center top',
+              }}
+            >
+              {verticalPageNumbers.map((pageNum) => {
+                const url = getPageUrl(pageNum);
+                return (
+                  <div
+                    key={pageNum}
+                    data-page={pageNum}
+                    ref={(el) => {
+                      if (el) {
+                        verticalPageRefs.current.set(pageNum, el);
+                      } else {
+                        verticalPageRefs.current.delete(pageNum);
+                      }
+                    }}
+                    className="w-full flex items-center justify-center"
+                  >
+                    {url ? (
+                      <img
+                        src={url}
+                        alt={`Panel ${pageNum}`}
+                        draggable={false}
+                        decoding="async"
+                        className="w-full object-contain block shadow-lg"
+                      />
+                    ) : (
+                      <div className="w-full min-h-[70vh] bg-stone-900/40 border-y border-white/5 flex flex-col items-center justify-center gap-2 text-stone-500">
+                        <div className="w-6 h-6 border-2 border-stone-700 border-t-[var(--accent)] rounded-full animate-spin" />
+                        <span className="text-xs font-medium">Página {pageNum}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <div className="py-8 text-center text-xs opacity-60">
+                Fin del documento ({safeTotalPages} págs.)
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MANGA / COMIC / PDF / WEBTOON INTERACTIVE 3-PANEL GPU SLIDING CAROUSEL */}
+        {book.format !== 'epub' && effectiveReadingMode !== 'vertical' && (
+          <div
+            ref={containerRef}
+            className="relative w-full h-full flex items-center justify-center select-none touch-none overflow-hidden"
+            style={{ touchAction: 'none' }}
+          >
+            <div
+              ref={trackRef}
+              className="absolute inset-0"
+              style={{
+                willChange: 'transform',
+                transform: 'translate3d(0px, 0px, 0px)',
+              }}
             >
               {visiblePages.map((pageNum: number) => {
                 const url = getPageUrl(pageNum);
-                const transform = getPanelTransform(pageNum);
+                const slotPercent = getPanelSlotPercent(
+                  pageNum,
+                  currentPage,
+                  effectiveReadingMode
+                );
+                const isCurrent = pageNum === currentPage;
 
                 return (
                   <div
                     key={pageNum}
                     className="absolute inset-0 flex items-center justify-center pointer-events-none select-none"
                     style={{
-                      transform,
-                      transition:
-                        isInstantReset || isDragging
-                          ? 'none'
-                          : 'transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1)',
-                      willChange: 'transform',
+                      transform: `translate3d(${slotPercent}%, 0px, 0px)`,
                     }}
                   >
-                    {url ? (
+                    {isCurrent ? (
+                      <div
+                        ref={zoomWrapperRef}
+                        className="w-full h-full flex items-center justify-center"
+                        style={{
+                          transform:
+                            zoomLevel > 100
+                              ? `translate3d(${panOffset.x}px, ${panOffset.y}px, 0px) scale(${zoomLevel / 100})`
+                              : 'none',
+                          transition: isPanningRef.current ? 'none' : 'transform 160ms ease-out',
+                          willChange: zoomLevel > 100 ? 'transform' : 'auto',
+                        }}
+                      >
+                        {url ? (
+                          <img
+                            src={url}
+                            alt={`Página ${pageNum}`}
+                            draggable={false}
+                            loading="eager"
+                            decoding="async"
+                            className="max-h-full max-w-full p-2 sm:p-4 object-contain rounded-lg shadow-2xl select-none"
+                          />
+                        ) : (
+                          <div className="w-full h-full max-w-lg max-h-[85vh] m-4 rounded-xl bg-stone-900/40 border border-white/5 flex flex-col items-center justify-center gap-2 text-stone-500 shadow-xl">
+                            <div className="w-7 h-7 border-2 border-stone-700 border-t-[var(--accent)] rounded-full animate-spin" />
+                            <span className="text-xs font-medium">Página {pageNum}</span>
+                          </div>
+                        )}
+                      </div>
+                    ) : url ? (
                       <img
                         src={url}
                         alt={`Página ${pageNum}`}
@@ -1069,17 +1555,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </div>
                 );
               })}
-
-              {/* Discreet page indicator in reading corner */}
-              <div
-                className={`absolute bottom-4 ${
-                  settings.invertTapZones ? 'left-4' : 'right-4'
-                } bg-black/60 backdrop-blur-md text-white text-[10px] font-semibold px-2 py-1 rounded-md border border-white/10 pointer-events-none z-20`}
-              >
-                {currentPage} / {book.totalPages}
-              </div>
             </div>
-          )}
+
+            {/* Discreet page indicator in reading corner */}
+            <div
+              className={`absolute bottom-4 ${
+                settings.invertTapZones ? 'left-4' : 'right-4'
+              } bg-black/60 backdrop-blur-md text-white text-[10px] font-semibold px-2 py-1 rounded-md border border-white/10 pointer-events-none z-20`}
+            >
+              {currentPage} / {safeTotalPages}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* BOTTOM HUD CONTROLS */}
@@ -1095,11 +1582,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       >
         {/* Slider & Page Jump (Inverted for Manga RTL) */}
         <div className="flex items-center gap-3">
-          {readingMode === 'rtl' ? (
-            /* RTL: Left button advances to Next Page */
+          {effectiveReadingMode === 'rtl' ? (
             <button
-              onClick={() => animatedPageChange(currentPage + 1, 'right')}
-              disabled={currentPage >= book.totalPages}
+              onClick={() => commitPageChange(currentPage + 1, { animate: true })}
+              disabled={currentPage >= safeTotalPages}
               style={{ color: 'var(--text-secondary)' }}
               className="p-1 rounded hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90"
               title="Avanzar (Manga RTL)"
@@ -1107,9 +1593,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <ChevronLeft size={20} />
             </button>
           ) : (
-            /* LTR: Left button goes to Previous Page */
             <button
-              onClick={() => animatedPageChange(currentPage - 1, 'right')}
+              onClick={() => commitPageChange(currentPage - 1, { animate: true })}
               disabled={currentPage <= 1}
               style={{ color: 'var(--text-secondary)' }}
               className="p-1 rounded hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90"
@@ -1122,23 +1607,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <div className="flex-1 relative flex items-center">
             <input
               type="range"
-              dir={readingMode === 'rtl' ? 'rtl' : 'ltr'}
+              dir={effectiveReadingMode === 'rtl' ? 'rtl' : 'ltr'}
               min={1}
-              max={book.totalPages}
+              max={safeTotalPages}
               value={currentPage}
-              onChange={(e) => handlePageChange(Number(e.target.value))}
+              onChange={(e) => commitPageChange(Number(e.target.value), { animate: false })}
               style={{
                 accentColor: 'var(--accent)',
-                direction: readingMode === 'rtl' ? 'rtl' : 'ltr',
+                direction: effectiveReadingMode === 'rtl' ? 'rtl' : 'ltr',
               }}
               className="w-full h-1.5 rounded-lg cursor-pointer bg-slate-700/40"
             />
           </div>
 
-          {readingMode === 'rtl' ? (
-            /* RTL: Right button goes back to Previous Page */
+          {effectiveReadingMode === 'rtl' ? (
             <button
-              onClick={() => animatedPageChange(currentPage - 1, 'left')}
+              onClick={() => commitPageChange(currentPage - 1, { animate: true })}
               disabled={currentPage <= 1}
               style={{ color: 'var(--text-secondary)' }}
               className="p-1 rounded hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90"
@@ -1147,10 +1631,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <ChevronRight size={20} />
             </button>
           ) : (
-            /* LTR: Right button advances to Next Page */
             <button
-              onClick={() => animatedPageChange(currentPage + 1, 'left')}
-              disabled={currentPage >= book.totalPages}
+              onClick={() => commitPageChange(currentPage + 1, { animate: true })}
+              disabled={currentPage >= safeTotalPages}
               style={{ color: 'var(--text-secondary)' }}
               className="p-1 rounded hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90"
               title="Página siguiente"
@@ -1165,21 +1648,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           {/* Progress / Page Counter */}
           <div className="flex items-center gap-1.5">
             <span style={{ color: 'var(--text-primary)' }} className="font-semibold text-xs">
-              {currentPage}/{book.totalPages}
+              {currentPage}/{safeTotalPages}
             </span>
             <span style={{ color: 'var(--text-muted)' }}>•</span>
             <span style={{ color: 'var(--accent)' }} className="text-[11px] font-bold">
-              {Math.round((currentPage / book.totalPages) * 100)}%
+              {progressPercent}%
             </span>
           </div>
 
           {/* Thumb Controls: Reading Direction Pill + Bookmarks Drawer Pill + Zoom */}
           <div className="flex items-center gap-1.5">
-            {/* Quick reading mode switcher (accessible with thumb) */}
             <button
               onClick={() => {
                 const nextMode: ReadingMode =
-                  readingMode === 'rtl' ? 'ltr' : readingMode === 'ltr' ? 'vertical' : 'rtl';
+                  book.format === 'epub'
+                    ? effectiveReadingMode === 'rtl'
+                      ? 'ltr'
+                      : 'rtl'
+                    : effectiveReadingMode === 'rtl'
+                    ? 'ltr'
+                    : effectiveReadingMode === 'ltr'
+                    ? 'vertical'
+                    : 'rtl';
                 handleReadingModeChange(nextMode);
               }}
               style={{
@@ -1190,12 +1680,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               className="flex items-center gap-1 px-2 py-1 rounded-lg border font-bold text-[10px] transition active:scale-95 shadow-sm"
               title="Alternar sentido de lectura"
             >
-              {readingMode === 'rtl' ? (
+              {effectiveReadingMode === 'rtl' ? (
                 <>
                   <ArrowLeftRight size={11} style={{ color: 'var(--accent)' }} />
                   <span>RTL</span>
                 </>
-              ) : readingMode === 'vertical' ? (
+              ) : effectiveReadingMode === 'vertical' ? (
                 <>
                   <ArrowDown size={11} style={{ color: 'var(--accent)' }} />
                   <span>Scroll</span>
@@ -1208,7 +1698,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               )}
             </button>
 
-            {/* Bookmarks List Drawer Button (accessible with thumb) */}
             {bookmarks.length > 0 && (
               <button
                 onClick={() => setShowBookmarksModal(true)}
@@ -1226,8 +1715,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </button>
             )}
 
-            {/* Zoom controls for PDF / Images */}
-            {(book.format === 'pdf' || book.format === 'manga' || book.format === 'comic') && (
+            {book.format !== 'epub' && (
               <div
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
@@ -1240,7 +1728,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   onClick={() =>
                     setZoomLevel((z) => {
                       const next = Math.max(100, z - 25);
-                      if (next === 100) setPanOffset({ x: 0, y: 0 });
+                      zoomLevelRef.current = next;
+                      if (next === 100) {
+                        const zero = { x: 0, y: 0 };
+                        panOffsetRef.current = zero;
+                        setPanOffset(zero);
+                      }
                       return next;
                     })
                   }
@@ -1250,7 +1743,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </button>
                 <span className="text-[10px] font-mono px-0.5">{zoomLevel}%</span>
                 <button
-                  onClick={() => setZoomLevel((z) => Math.min(300, z + 25))}
+                  onClick={() =>
+                    setZoomLevel((z) => {
+                      const next = Math.min(300, z + 25);
+                      zoomLevelRef.current = next;
+                      return next;
+                    })
+                  }
                   className="p-0.5 hover:opacity-100"
                 >
                   <ZoomIn size={12} />
@@ -1268,7 +1767,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             e.stopPropagation();
             setShowControlsModal(false);
           }}
-          className="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="hud-element absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1301,11 +1800,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <label style={{ color: 'var(--text-secondary)' }} className="text-[11px] font-semibold uppercase tracking-wider">
                 Sentido de Lectura
               </label>
-              <div className="grid grid-cols-3 gap-1.5 text-xs">
+              <div className={`grid ${book.format === 'epub' ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5 text-xs`}>
                 <button
                   onClick={() => handleReadingModeChange('rtl')}
                   style={
-                    readingMode === 'rtl'
+                    effectiveReadingMode === 'rtl'
                       ? {
                           backgroundColor: 'var(--accent)',
                           color: 'var(--accent-text)',
@@ -1325,7 +1824,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <button
                   onClick={() => handleReadingModeChange('ltr')}
                   style={
-                    readingMode === 'ltr'
+                    effectiveReadingMode === 'ltr'
                       ? {
                           backgroundColor: 'var(--accent)',
                           color: 'var(--accent-text)',
@@ -1342,26 +1841,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 >
                   Cómic (LTR)
                 </button>
-                <button
-                  onClick={() => handleReadingModeChange('vertical')}
-                  style={
-                    readingMode === 'vertical'
-                      ? {
-                          backgroundColor: 'var(--accent)',
-                          color: 'var(--accent-text)',
-                          borderColor: 'var(--accent)',
-                          fontWeight: 'bold',
-                        }
-                      : {
-                          backgroundColor: 'var(--bg-elevated)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }
-                  }
-                  className="py-2 px-1 rounded-xl border text-center transition shadow-sm"
-                >
-                  Webtoon
-                </button>
+                {book.format !== 'epub' && (
+                  <button
+                    onClick={() => handleReadingModeChange('vertical')}
+                    style={
+                      effectiveReadingMode === 'vertical'
+                        ? {
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-text)',
+                            borderColor: 'var(--accent)',
+                            fontWeight: 'bold',
+                          }
+                        : {
+                            backgroundColor: 'var(--bg-elevated)',
+                            borderColor: 'var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                          }
+                    }
+                    className="py-2 px-1 rounded-xl border text-center transition shadow-sm"
+                  >
+                    Webtoon
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1551,7 +2052,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       ? 'Modo zurdos activado: toque izquierdo avanza'
                       : 'Modo para diestros activado'
                   );
-                  setTimeout(() => setLeftHandedToast(null), 2400);
+                  if (leftHandedToastTimerRef.current) clearTimeout(leftHandedToastTimerRef.current);
+                  leftHandedToastTimerRef.current = setTimeout(() => setLeftHandedToast(null), 2400);
                 }}
                 style={{
                   backgroundColor: settings.invertTapZones
@@ -1580,7 +2082,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         createPortal(
           <div
             onClick={() => setShowBookmarksModal(false)}
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overscroll-none select-none animate-fade-in"
+            className="hud-element fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overscroll-none select-none animate-fade-in"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -1632,7 +2134,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <div
                     key={bm.id || bm.page}
                     onClick={() => {
-                      handlePageChange(bm.page);
+                      commitPageChange(bm.page, { animate: false });
                       setShowBookmarksModal(false);
                     }}
                     style={{

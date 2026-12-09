@@ -1,0 +1,62 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure offline PDF.js decoders in public/pdfjs
+        run: |
+          mkdir -p public/pdfjs/wasm public/pdfjs/cmaps public/pdfjs/standard_fonts
+          cp -r node_modules/pdfjs-dist/wasm/* public/pdfjs/wasm/
+          cp -r node_modules/pdfjs-dist/cmaps/* public/pdfjs/cmaps/
+          cp -r node_modules/pdfjs-dist/standard_fonts/* public/pdfjs/standard_fonts/
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Lumina-Reader.apk
+
+      - name: Upload Lumina-Reader.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumina-Reader-apk
+          path: Lumina-Reader.apk
+          retention-days: 30
+          if-no-files-found: error

@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import type { Book, ReaderSettings, ReaderTheme, SortOption } from './types/reader';
+import type { Book, ReadingMode, ReaderSettings, ReaderTheme, SortOption } from './types/reader';
 import { db, initLocalDatabase, type StoredBook } from './db/readerDb';
 import { TopBar } from './components/TopBar';
 import { BottomNav } from './components/BottomNav';
@@ -11,6 +11,7 @@ import { ImportModal } from './components/ImportModal';
 import { SettingsView } from './components/SettingsView';
 import { RecentView } from './components/RecentView';
 import { CollectionsView } from './components/CollectionsView';
+import { ExploreView } from './components/ExploreView';
 import { MobileFrame } from './components/MobileFrame';
 import { BookOpen, Plus, Trash2 } from 'lucide-react';
 import { registerBackHandler, pushNavigationEntry } from './services/backButtonManager';
@@ -139,45 +140,92 @@ export function App() {
     }
   }, [settings.defaultTheme, settings]);
 
-  // Filtered and Sorted books
-  const filteredBooks = books
-    .filter((book) => {
-      // Search query filter
-      const matchesSearch =
-        book.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        book.author.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        book.category.toLowerCase().includes(searchQuery.toLowerCase());
+  // Filtered and Sorted books (memoized so page turns do not re-sort library)
+  const filteredBooks = useMemo(() => {
+    const query = searchQuery.toLowerCase();
+    return books
+      .filter((book) => {
+        const matchesSearch =
+          book.title.toLowerCase().includes(query) ||
+          book.author.toLowerCase().includes(query) ||
+          book.category.toLowerCase().includes(query);
 
-      if (!matchesSearch) return false;
+        if (!matchesSearch) return false;
 
-      // Category / Format filter
-      if (selectedFilter === 'all') return true;
-      if (selectedFilter === 'favorite') return book.isFavorite;
-      return book.format === selectedFilter;
-    })
-    .sort((a, b) => {
-      switch (sortBy) {
-        case 'recent':
-          return (b.addedAt || 0) - (a.addedAt || 0);
-        case 'oldest':
-          return (a.addedAt || 0) - (b.addedAt || 0);
-        case 'longest':
-          return b.totalPages - a.totalPages;
-        case 'shortest':
-          return a.totalPages - b.totalPages;
-        case 'progress_desc': {
-          const progA = a.totalPages > 0 ? a.currentPage / a.totalPages : 0;
-          const progB = b.totalPages > 0 ? b.currentPage / b.totalPages : 0;
-          return progB - progA;
+        if (selectedFilter === 'all') return true;
+        if (selectedFilter === 'favorite') return book.isFavorite;
+        return book.format === selectedFilter;
+      })
+      .sort((a, b) => {
+        switch (sortBy) {
+          case 'recent':
+            return (b.addedAt || 0) - (a.addedAt || 0);
+          case 'oldest':
+            return (a.addedAt || 0) - (b.addedAt || 0);
+          case 'longest':
+            return b.totalPages - a.totalPages;
+          case 'shortest':
+            return a.totalPages - b.totalPages;
+          case 'progress_desc': {
+            const progA = a.totalPages > 0 ? a.currentPage / a.totalPages : 0;
+            const progB = b.totalPages > 0 ? b.currentPage / b.totalPages : 0;
+            return progB - progA;
+          }
+          case 'title_az':
+            return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+          case 'title_za':
+            return b.title.localeCompare(a.title, undefined, { sensitivity: 'base' });
+          default:
+            return 0;
         }
-        case 'title_az':
-          return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
-        case 'title_za':
-          return b.title.localeCompare(a.title, undefined, { sensitivity: 'base' });
-        default:
-          return 0;
+      });
+  }, [books, searchQuery, selectedFilter, sortBy]);
+
+  // Debounced IndexedDB persistence for page turns
+  const progressTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const pendingProgressRef = useRef<Map<string, number>>(new Map());
+
+  const flushPendingProgress = useCallback((targetBookId?: string) => {
+    const ids = targetBookId
+      ? [targetBookId]
+      : Array.from(pendingProgressRef.current.keys());
+
+    for (const id of ids) {
+      const timer = progressTimersRef.current.get(id);
+      if (timer) {
+        clearTimeout(timer);
+        progressTimersRef.current.delete(id);
       }
-    });
+
+      const pendingPage = pendingProgressRef.current.get(id);
+      if (pendingPage !== undefined) {
+        pendingProgressRef.current.delete(id);
+        db.books
+          .update(id, {
+            currentPage: pendingPage,
+            lastReadDate: 'Hace un momento',
+          })
+          .catch(console.error);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleVisibilityOrHide = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingProgress();
+      }
+    };
+    const handlePageHide = () => flushPendingProgress();
+
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      flushPendingProgress();
+    };
+  }, [flushPendingProgress]);
 
   // Handlers with IndexedDB local persistence
   const handleToggleFavorite = (bookId: string, e: React.MouseEvent) => {
@@ -194,27 +242,56 @@ export function App() {
     );
   };
 
-  const handleUpdateProgress = (bookId: string, page: number) => {
-    setBooks((prev) =>
-      prev.map((b) => {
+  const handleUpdateProgress = useCallback((bookId: string, page: number) => {
+    setBooks((prev) => {
+      let changed = false;
+      const next = prev.map((b) => {
         if (b.id === bookId) {
-          const updated = {
+          if (b.currentPage === page && b.lastReadDate === 'Hace un momento') {
+            return b;
+          }
+          changed = true;
+          return {
             ...b,
             currentPage: page,
             lastReadDate: 'Hace un momento',
           };
-          db.books
-            .update(bookId, {
-              currentPage: page,
-              lastReadDate: 'Hace un momento',
-            })
-            .catch(console.error);
-          return updated;
         }
         return b;
-      })
+      });
+      return changed ? next : prev;
+    });
+
+    pendingProgressRef.current.set(bookId, page);
+    const existingTimer = progressTimersRef.current.get(bookId);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(() => {
+      progressTimersRef.current.delete(bookId);
+      const latestPage = pendingProgressRef.current.get(bookId);
+      if (latestPage !== undefined) {
+        pendingProgressRef.current.delete(bookId);
+        db.books
+          .update(bookId, {
+            currentPage: latestPage,
+            lastReadDate: 'Hace un momento',
+          })
+          .catch(console.error);
+      }
+    }, 250);
+
+    progressTimersRef.current.set(bookId, timer);
+  }, []);
+
+  const handleUpdateReadingMode = useCallback((bookId: string, newMode: ReadingMode) => {
+    setBooks((prev) =>
+      prev.map((b) => (b.id === bookId ? { ...b, readingMode: newMode } : b))
     );
-  };
+    setActiveReadingBook((prev) =>
+      prev && prev.id === bookId ? { ...prev, readingMode: newMode } : prev
+    );
+    db.books.update(bookId, { readingMode: newMode }).catch(console.error);
+  }, []);
 
   const handleRequestDeleteBook = (book: Book, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -267,6 +344,19 @@ export function App() {
     setSelectedFilter('all');
   };
 
+  const handleImportFromExplore = useCallback(async (newBook: Book) => {
+    const stored: StoredBook = {
+      ...newBook,
+      addedAt: newBook.addedAt || Date.now(),
+    };
+    try {
+      await db.books.put(stored);
+    } catch (err) {
+      console.error('Failed to save catalog book to IndexedDB:', err);
+    }
+    setBooks((prev) => [stored, ...prev]);
+  }, []);
+
   const handleTabChange = (newTab: NavTab) => {
     if (newTab !== activeTab) {
       setTabHistory((prev) => [...prev, activeTab]);
@@ -289,9 +379,14 @@ export function App() {
     handleTabChange('library');
   };
 
-  const handleUpdateSettings = (newSettings: Partial<ReaderSettings>) => {
+  const handleCloseReader = useCallback(() => {
+    flushPendingProgress();
+    setActiveReadingBook(null);
+  }, [flushPendingProgress]);
+
+  const handleUpdateSettings = useCallback((newSettings: Partial<ReaderSettings>) => {
     setSettings((prev) => ({ ...prev, ...newSettings }));
-  };
+  }, []);
 
   const recentCount = books.filter((b) => b.currentPage > 1).length;
 
@@ -421,6 +516,14 @@ export function App() {
           />
         )}
 
+        {activeTab === 'explore' && (
+          <ExploreView
+            existingBooks={books}
+            onImportBook={handleImportFromExplore}
+            onOpenBook={handleOpenReader}
+          />
+        )}
+
         {activeTab === 'collections' && (
           <CollectionsView
             books={books}
@@ -452,9 +555,10 @@ export function App() {
           <ReaderView
             book={activeReadingBook}
             settings={settings}
-            onClose={() => setActiveReadingBook(null)}
+            onClose={handleCloseReader}
             onUpdateProgress={handleUpdateProgress}
             onUpdateSettings={handleUpdateSettings}
+            onUpdateReadingMode={handleUpdateReadingMode}
           />
         )}
 

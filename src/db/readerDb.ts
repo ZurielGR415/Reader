@@ -14,12 +14,20 @@ export interface ReadingBookmark {
   createdAt: number;
 }
 
+export interface ApiSource {
+  id: string;
+  name: string;
+  url: string;
+  createdAt: number;
+}
+
 export const INITIAL_COLLECTIONS: Collection[] = [];
 
 export class LuminaDatabase extends Dexie {
   books!: Table<StoredBook, string>;
   bookmarks!: Table<ReadingBookmark, number>;
   collections!: Table<Collection, string>;
+  apiSources!: Table<ApiSource, string>;
 
   constructor() {
     super('LuminaReaderDB');
@@ -29,6 +37,9 @@ export class LuminaDatabase extends Dexie {
     });
     this.version(2).stores({
       collections: 'id, name, createdAt, updatedAt',
+    });
+    this.version(3).stores({
+      apiSources: 'id, name, url, createdAt',
     });
   }
 }
