@@ -64,52 +64,42 @@
     .eyebrow { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 11px; font-weight: 700; fill: #cfa070; letter-spacing: 2.2px; }
   </style>
 
-  <!-- Card Frame -->
   <rect x="1" y="1" width="998" height="278" rx="22" fill="url(#bgGrad)" stroke="#2d2b27" stroke-width="2" />
   <ellipse class="glow" cx="500" cy="130" rx="420" ry="135" fill="url(#amberGlow)" />
-
-  <!-- Subtle Grid Accent -->
   <line x1="250" y1="244" x2="750" y2="244" stroke="url(#accentBar)" stroke-width="1.5" />
 
-  <!-- Ambient Dust Particles -->
   <circle class="dotA" cx="85" cy="72" r="2.5" fill="#cfa070" />
   <circle class="dotB" cx="910" cy="84" r="3" fill="#cfa070" />
   <circle class="dotA" cx="845" cy="215" r="2" fill="#f5f0e6" />
   <circle class="dotB" cx="215" cy="210" r="2" fill="#cfa070" />
   <circle class="dotA" cx="760" cy="52" r="1.8" fill="#f5f0e6" />
 
-  <!-- Animated Book Icon -->
   <g class="bookFloat">
     <rect x="64" y="64" width="152" height="152" rx="32" fill="#1f1e1c" stroke="#383530" stroke-width="1.5" />
-    <!-- Book Base Left & Right -->
     <path d="M96 108 C112 104, 128 106, 140 114 L140 176 C128 168, 112 166, 96 170 Z" fill="#282623" stroke="#cfa070" stroke-width="2" stroke-linejoin="round" />
     <path d="M184 108 C168 104, 152 106, 140 114 L140 176 C152 168, 168 166, 184 170 Z" fill="#282623" stroke="#cfa070" stroke-width="2" stroke-linejoin="round" />
-    <!-- Animated Turning Page -->
     <path class="flipPage" d="M140 114 C153 107, 167 106, 180 110 L180 168 C167 164, 153 166, 140 174 Z" fill="url(#pageGrad)" stroke="#cfa070" stroke-width="1.5" stroke-linejoin="round" />
-    <!-- Spine Accent -->
     <line x1="140" y1="112" x2="140" y2="177" stroke="#cfa070" stroke-width="2.5" stroke-linecap="round" />
   </g>
 
-  <!-- Typography Block -->
-  <text x="252" y="88" class="eyebrow">OFFLINE-FIRST MOBILE &amp; ANDROID READER</text>
+  <text x="252" y="88" class="eyebrow">TU BIBLIOTECA PRIVADA • SIN ANUNCIOS • SIN CONEXIÓN</text>
   <text x="250" y="144" class="title">Lumina Reader</text>
-  <text x="252" y="176" class="subtitle">Lector interactivo de Manga, Cómics, PDF y EPUB con motor GPU 1:1 y explorador de APIs</text>
+  <text x="252" y="176" class="subtitle">Lee tus mangas, cómics, libros y PDFs con fluidez y comodidad en tu teléfono</text>
 
-  <!-- Animated Format Pills -->
   <g transform="translate(252, 198)">
-    <rect class="pill1" x="0" y="0" width="76" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
-    <text x="38" y="18" text-anchor="middle" class="pillText">MANGA</text>
+    <rect class="pill1" x="0" y="0" width="84" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="42" y="18" text-anchor="middle" class="pillText">MANGA</text>
 
-    <rect class="pill2" x="86" y="0" width="66" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
-    <text x="119" y="18" text-anchor="middle" class="pillText">EPUB</text>
+    <rect class="pill2" x="94" y="0" width="76" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="132" y="18" text-anchor="middle" class="pillText">EPUB</text>
 
-    <rect class="pill3" x="162" y="0" width="98" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
-    <text x="211" y="18" text-anchor="middle" class="pillText">PDF WASM</text>
+    <rect class="pill3" x="180" y="0" width="66" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="213" y="18" text-anchor="middle" class="pillText">PDF</text>
 
-    <rect class="pill4" x="270" y="0" width="84" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
-    <text x="312" y="18" text-anchor="middle" class="pillText">CBZ / ZIP</text>
+    <rect class="pill4" x="256" y="0" width="92" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="302" y="18" text-anchor="middle" class="pillText">CBZ / ZIP</text>
 
-    <rect class="pill5" x="364" y="0" width="150" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
-    <text x="439" y="18" text-anchor="middle" class="pillText">MANGADEX / OPDS</text>
+    <rect class="pill5" x="358" y="0" width="144" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="430" y="18" text-anchor="middle" class="pillText">EXPLORAR APIS</text>
   </g>
 </svg>

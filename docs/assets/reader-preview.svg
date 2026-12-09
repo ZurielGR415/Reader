@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="Lumina Reader Mobile UI &amp; Pagination Preview">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="Vista previa de lectura en Lumina Reader">
   <defs>
     <clipPath id="carouselClip">
       <rect x="64" y="88" width="212" height="196" rx="12" />
@@ -56,36 +56,31 @@
     .h2 { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 700; fill: #f5f0e6; }
     .muted { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; fill: #a8a296; }
     .micro { font-family: system-ui, -apple-system, sans-serif; font-size: 9px; font-weight: 700; fill: #cfa070; letter-spacing: 0.8px; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; fill: #cfa070; }
+    .mono { font-family: system-ui, -apple-system, sans-serif; font-size: 10px; fill: #cfa070; }
   </style>
 
   <rect x="1" y="1" width="958" height="358" rx="22" fill="url(#bgPanel)" stroke="#2d2b27" stroke-width="2" />
 
-  <!-- LEFT: Phone Frame showing 3-panel GPU Carousel -->
+  <!-- LEFT: Phone Frame showing smooth reading experience -->
   <g>
     <rect x="48" y="24" width="244" height="312" rx="30" fill="#0d0c0b" stroke="#383530" stroke-width="2.5" />
     <rect x="58" y="34" width="224" height="292" rx="22" fill="#151413" />
-    <!-- Dynamic Island / Speaker -->
     <rect x="142" y="42" width="56" height="8" rx="4" fill="#23211e" />
 
-    <!-- Top HUD -->
     <rect x="64" y="56" width="212" height="26" rx="8" fill="#1f1e1c" stroke="#2d2b27" />
-    <text x="74" y="73" class="h2" font-size="10">Lumina Reader</text>
-    <text x="266" y="73" text-anchor="end" class="micro">60/120 FPS</text>
+    <text x="74" y="73" class="h2" font-size="10">Capítulo 1</text>
+    <text x="266" y="73" text-anchor="end" class="micro">MANGA RTL</text>
 
-    <!-- 3-Panel Sliding Track -->
     <g clip-path="url(#carouselClip)">
       <g class="track">
-        <!-- Page 12 -->
         <g transform="translate(64, 88)">
           <rect x="4" y="4" width="204" height="188" rx="10" fill="url(#pageWarm)" stroke="#383530" />
           <rect x="16" y="16" width="180" height="72" rx="6" fill="#2d2a26" stroke="#cfa070" stroke-opacity="0.35" />
           <rect x="16" y="96" width="84" height="72" rx="6" fill="#26231f" stroke="#383530" />
           <rect x="108" y="96" width="88" height="72" rx="6" fill="#26231f" stroke="#383530" />
           <text x="106" y="56" text-anchor="middle" class="h1" font-size="14">Página 12</text>
-          <text x="106" y="182" text-anchor="middle" class="micro">GPU TRANSLATE3D</text>
+          <text x="106" y="182" text-anchor="middle" class="micro">DESLIZA CON FLUIDEZ</text>
         </g>
-        <!-- Page 13 -->
         <g transform="translate(276, 88)">
           <rect x="4" y="4" width="204" height="188" rx="10" fill="url(#pageWarm)" stroke="#cfa070" stroke-opacity="0.5" />
           <rect x="16" y="16" width="86" height="104" rx="6" fill="#2d2a26" stroke="#383530" />
@@ -93,38 +88,33 @@
           <rect x="110" y="72" width="86" height="48" rx="6" fill="#26231f" stroke="#383530" />
           <rect x="16" y="128" width="180" height="40" rx="6" fill="#26231f" stroke="#383530" />
           <text x="106" y="152" text-anchor="middle" class="h1" font-size="14">Página 13</text>
-          <text x="106" y="182" text-anchor="middle" class="micro">INTERRUMPIBLE 1:1</text>
+          <text x="106" y="182" text-anchor="middle" class="micro">SIN SALTOS NI ESPERAS</text>
         </g>
-        <!-- Page 14 -->
         <g transform="translate(488, 88)">
           <rect x="4" y="4" width="204" height="188" rx="10" fill="url(#pageWarm)" stroke="#383530" />
           <rect x="16" y="16" width="180" height="106" rx="6" fill="#2d2a26" stroke="#cfa070" stroke-opacity="0.35" />
           <rect x="16" y="130" width="180" height="38" rx="6" fill="#26231f" stroke="#383530" />
           <text x="106" y="72" text-anchor="middle" class="h1" font-size="14">Página 14</text>
-          <text x="106" y="182" text-anchor="middle" class="micro">LRU PRE-DECODE</text>
+          <text x="106" y="182" text-anchor="middle" class="micro">ZOOM Y MARCADORES</text>
         </g>
       </g>
-      <!-- Swipe Touch Gesture Dot -->
       <circle class="finger" cx="222" cy="186" r="14" fill="#cfa070" fill-opacity="0.35" stroke="#cfa070" stroke-width="2" />
     </g>
 
-    <!-- Bottom Progress Bar -->
     <rect x="64" y="292" width="212" height="24" rx="10" fill="#1f1e1c" stroke="#2d2b27" />
     <rect x="76" y="302" width="188" height="4" rx="2" fill="#2d2b27" />
     <rect class="progFill" x="76" y="302" width="64" height="4" rx="2" fill="#cfa070" />
   </g>
 
-  <!-- RIGHT TOP: 5-Tab Bottom Navigation Bar with Sliding Capsule -->
+  <!-- RIGHT TOP: 5-Tab Bottom Navigation Bar -->
   <g transform="translate(332, 34)">
-    <text x="0" y="18" class="micro">NAVEGACIÓN MÓVIL DE 5 PESTAÑAS + EXPLORADOR DE APIS</text>
-    <text x="0" y="42" class="h1">Explora catálogos e importa directo</text>
-    <text x="0" y="62" class="muted">Conecta MangaDex, feeds OPDS o APIs JSON y empaqueta capítulos en CBZ al vuelo.</text>
+    <text x="0" y="18" class="micro">TODO AL ALCANCE DE TU PULGAR</text>
+    <text x="0" y="42" class="h1">Descubre y guarda obras en segundos</text>
+    <text x="0" y="62" class="muted">Agrega archivos desde tu dispositivo o explora catálogos como MangaDex y bibliotecas OPDS.</text>
 
-    <!-- Floating Pill Bar -->
     <g transform="translate(0, 82)">
       <rect x="0" y="0" width="256" height="54" rx="27" fill="#1b1a18" stroke="#383530" stroke-width="1.5" />
       <rect class="navPill" x="6" y="6" width="48" height="42" rx="21" fill="#cfa070" />
-      <!-- Tab Labels -->
       <text x="30" y="31" text-anchor="middle" font-family="system-ui, sans-serif" font-size="9" font-weight="700" fill="#f5f0e6">Biblio</text>
       <text x="78" y="31" text-anchor="middle" font-family="system-ui, sans-serif" font-size="9" font-weight="700" fill="#f5f0e6">Curso</text>
       <text x="126" y="31" text-anchor="middle" font-family="system-ui, sans-serif" font-size="9" font-weight="700" fill="#f5f0e6">Explorar</text>
@@ -132,40 +122,35 @@
       <text x="222" y="31" text-anchor="middle" font-family="system-ui, sans-serif" font-size="9" font-weight="700" fill="#f5f0e6">Ajustes</text>
     </g>
 
-    <!-- Mini Catalog Card -->
     <g transform="translate(274, 82)">
       <rect x="0" y="0" width="316" height="54" rx="16" fill="#1f1e1c" stroke="#383530" />
       <rect x="10" y="9" width="26" height="36" rx="6" fill="#2d2b27" stroke="#cfa070" stroke-opacity="0.5" />
-      <text x="46" y="24" class="h2" font-size="11">MangaDex API v5 &amp; OPDS</text>
-      <text x="46" y="40" class="mono">Capítulos ES/EN ➔ .CBZ automático</text>
+      <text x="46" y="24" class="h2" font-size="11">Explorar con MangaDex y OPDS</text>
+      <text x="46" y="40" class="mono">Busca capítulos en español y léelos offline</text>
       <circle class="pulse" cx="298" cy="27" r="5" fill="#10b981" />
     </g>
   </g>
 
   <!-- RIGHT BOTTOM: 4 Visual Themes Showcase -->
   <g transform="translate(332, 206)">
-    <text x="0" y="12" class="micro">4 TEMAS DE LECTURA + FILTRO DE LUZ CÁLIDA</text>
+    <text x="0" y="12" class="micro">4 TEMAS VISUALES + FILTRO PROTECTOR DE VISTA</text>
 
     <g transform="translate(0, 26)">
-      <!-- Sumi -->
       <rect x="0" y="0" width="138" height="96" rx="16" fill="#151413" stroke="#cfa070" stroke-width="1.5" />
       <text x="14" y="28" font-family="Georgia, serif" font-size="14" font-weight="700" fill="#f5f0e6">Sumi Ink</text>
       <text x="14" y="46" font-family="system-ui, sans-serif" font-size="10" fill="#a8a296">Carbón cálido</text>
       <rect x="14" y="68" width="42" height="14" rx="7" fill="#cfa070" />
 
-      <!-- OLED -->
       <rect x="150" y="0" width="138" height="96" rx="16" fill="#000000" stroke="#2d2b27" stroke-width="1.5" />
       <text x="164" y="28" font-family="Georgia, serif" font-size="14" font-weight="700" fill="#ffffff">Tinta Pura</text>
       <text x="164" y="46" font-family="system-ui, sans-serif" font-size="10" fill="#a39c90">OLED absoluto</text>
       <rect x="164" y="68" width="42" height="14" rx="7" fill="#ffffff" />
 
-      <!-- Washi -->
       <rect x="300" y="0" width="138" height="96" rx="16" fill="#f6f1e7" stroke="#d2c5ae" stroke-width="1.5" />
       <text x="314" y="28" font-family="Georgia, serif" font-size="14" font-weight="700" fill="#2d261e">Washi</text>
       <text x="314" y="46" font-family="system-ui, sans-serif" font-size="10" fill="#635749">Sepia artesanal</text>
       <rect x="314" y="68" width="42" height="14" rx="7" fill="#9e5826" />
 
-      <!-- Lino -->
       <rect x="450" y="0" width="140" height="96" rx="16" fill="#faf8f5" stroke="#e4ddd2" stroke-width="1.5" />
       <text x="464" y="28" font-family="Georgia, serif" font-size="14" font-weight="700" fill="#1e1b18">Lino</text>
       <text x="464" y="46" font-family="system-ui, sans-serif" font-size="10" fill="#595247">Papel claro</text>

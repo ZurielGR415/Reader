@@ -1,24 +1,20 @@
 <div align="center">
 
-<img src="./docs/assets/banner.svg" alt="Lumina Reader Banner" width="100%" />
+<img src="./docs/assets/banner.svg" alt="Lumina Reader" width="100%" />
 
 <br />
 
-[![Build Android APK](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml/badge.svg)](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)
-![React](https://img.shields.io/badge/React-19-1f1e1c?style=flat&logo=react&logoColor=cfa070)
-![TypeScript](https://img.shields.io/badge/TypeScript-Strict-1f1e1c?style=flat&logo=typescript&logoColor=cfa070)
-![Vite](https://img.shields.io/badge/Vite-8-1f1e1c?style=flat&logo=vite&logoColor=cfa070)
-![Tailwind CSS](https://img.shields.io/badge/Tailwind-v4-1f1e1c?style=flat&logo=tailwindcss&logoColor=cfa070)
-![Capacitor](https://img.shields.io/badge/Capacitor-8_Android-1f1e1c?style=flat&logo=capacitor&logoColor=cfa070)
+[![Descargar APK](https://img.shields.io/badge/Android-Descargar_APK-cfa070?style=for-the-badge&logo=android&logoColor=151413)](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)
+[![Estado de Compilación](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml/badge.svg)](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)
 
-**Lector offline-first para móvil y Android diseñado para Manga, Cómics, PDF y EPUB.**
-Almacenamiento 100 % local en `IndexedDB`, paginación GPU interrumpible 1:1 y explorador integrado de catálogos por API (MangaDex, OPDS y JSON).
+**Tu biblioteca portátil de Manga, Cómics, Libros y PDF — privada, rápida y 100 % sin conexión.**
+Sin registros, sin anuncios y sin subir tus archivos a ningún servidor externo.
 
 </div>
 
 ---
 
-## Vista previa interactiva
+## Así se siente leer en Lumina
 
 <div align="center">
   <img src="./docs/assets/reader-preview.svg" alt="Vista previa móvil de Lumina Reader" width="100%" />
@@ -26,79 +22,71 @@ Almacenamiento 100 % local en `IndexedDB`, paginación GPU interrumpible 1:1 y e
 
 ---
 
-## Características principales
+## ¿Por qué elegir Lumina Reader?
 
-| Módulo | Capacidades |
-| --- | --- |
-| **Motor de paginación GPU** | Carrusel de 3 paneles sobre pista única `translate3d`, arrastre 1:1 sin re-renders por frame, interrupción/reversión sin saltos y soporte completo para **Manga (RTL)**, **Cómic/Libro (LTR)** y **Webtoon (Scroll vertical)**. |
-| **Soporte multiformato offline** | **PDF** con decodificadores WASM locales (`jbig2`, `openjpeg`, `qcms`), `cmaps` y fuentes estándar; **EPUB** con extracción de metadatos, portada y capítulos; **CBZ / ZIP / Imágenes** y **TXT / MD**. |
-| **Gestión de memoria móvil** | Caché LRU acotada (`16` páginas activas con revocación automática de `blob:`), cola de render priorizada con cancelación (`AbortController`), deduplicación de cargas y pre-decodificación en segundo plano. |
-| **Pestaña Explorar (Brújula)** | Conecta cualquier URL de **API JSON**, **feed OPDS** (Komga, Kavita, Calibre-Web) o **MangaDex API v5** (selector de capítulos por idioma y empaquetado automático a `.cbz`), con guardado persistente de fuentes. |
-| **Ergonomía y personalización** | 4 temas (*Sumi Ink*, *Tinta Pura OLED*, *Papel Washi*, *Lino*), filtro de luz cálida regulable, modo para zurdos, marcadores por página, colecciones personalizadas y respaldo/restauración en `.json`. |
+- **Un lector para todos tus formatos:** abre archivos **PDF**, **EPUB**, **CBZ / ZIP**, **TXT / MD** e imágenes directamente desde tu teléfono sin tener que convertir nada.
+- **Adaptado a cada obra:** cambia en un toque entre **Manga (derecha a izquierda)**, **Cómic / Libro (izquierda a derecha)** y **Webtoon (desplazamiento vertical continuo)**.
+- **Gestos cómodos para leer con una mano:**
+  - Desliza o toca los bordes laterales para pasar de página al instante.
+  - Toca el centro para mostrar u ocultar los controles, o haz doble toque en el centro (o pellizca) para hacer zoom.
+  - Activa el **Modo para Zurdos** si prefieres avanzar con el pulgar izquierdo.
+- **Descansa la vista de noche:** elige entre 4 temas (*Sumi Ink*, *Tinta Pura OLED*, *Papel Washi* y *Lino*) y regula el **filtro protector de luz cálida**.
+- **Pestaña Explorar (Brújula):** conecta tus catálogos favoritos —incluyendo **MangaDex**, **Gutendex** o servidores propios **OPDS** como Komga, Kavita y Calibre-Web— para buscar obras y descargar capítulos directo a tu biblioteca.
+- **Tus libros siempre seguros:** guarda marcadores por página, organiza tus obras en colecciones personalizadas y exporta o restaura una **copia de seguridad (`.json`)** cuando cambies de dispositivo.
 
 ---
 
-## Arquitectura del motor
+## Cómo empezar
 
 <div align="center">
-  <img src="./docs/assets/architecture-flow.svg" alt="Flujo de arquitectura de Lumina Reader" width="100%" />
+  <img src="./docs/assets/how-to-use.svg" alt="Cómo empezar a usar Lumina Reader" width="100%" />
 </div>
 
-### Estructura del proyecto
+### Instalar en Android
+1. Entra a **[Actions → Build Android APK](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)**.
+2. Selecciona la compilación más reciente marcada en verde.
+3. Baja a la sección **Artifacts**, descarga **`Lumina-Reader-apk`**, descomprime el archivo e instala `Lumina-Reader.apk` en tu teléfono.
 
-```text
-Reader/
-├── .github/workflows/
-│   └── build-apk.yml           # CI: pruebas de simulación + compilación automática del APK
-├── android/                    # Proyecto nativo Android (Capacitor 8)
-├── docs/assets/                # Gráficos SVG animados del README
-├── public/                     # Activos estáticos (favicon + pdfjs generado en postinstall)
-├── scripts/
-│   ├── setup-pdfjs.mjs         # Copia automática de WASM/cMaps/fuentes de pdfjs-dist
-│   └── simulate-reader.ts      # Suite de 12 simulaciones de paginación, gestos y caché LRU
-└── src/
-    ├── components/
-    │   ├── layout/             # BottomNav (5 pestañas), TopBar, MobileFrame
-    │   ├── library/            # BookCard (cuadrícula y lista)
-    │   └── modals/             # ImportModal, SortModal
-    ├── views/                  # ReaderView, ExploreView, CollectionsView, RecentView, SettingsView
-    ├── services/               # paginationEngine, pageCache, documentReader, fileProcessor, catalogApi
-    ├── db/                     # readerDb (Dexie / IndexedDB: books, bookmarks, collections, apiSources)
-    └── types/                  # Contratos TypeScript del dominio
-```
+### Añadir tu primer libro o manga
+- **Desde tu teléfono:** abre **Biblioteca**, toca el botón **`+`** y selecciona cualquier archivo `.pdf`, `.epub`, `.cbz`, `.zip` o `.txt`.
+- **Desde internet:** abre la pestaña **Explorar** (ícono de brújula), pega el enlace de tu API o toca **MangaDex (ES)** para buscar mangas y descargar capítulos listos para leer sin conexión.
 
 ---
 
-## Inicio rápido
+<details>
+<summary><strong>¿Eres desarrollador? — Estructura del código y compilación local</strong></summary>
+
+<br />
 
 ### Requisitos
-- **Node.js 22+** (o LTS reciente)
+- Node.js 22+
 
-### Desarrollo local
+### Comandos principales
 ```bash
-# 1. Instalar dependencias (prepara automáticamente los decodificadores offline de PDF.js)
-npm install
-
-# 2. Iniciar servidor de desarrollo (incluye proxy /__api_proxy para probar APIs sin CORS)
-npm run dev
+npm install        # Instala dependencias y prepara los decodificadores offline de PDF.js
+npm run dev        # Inicia el servidor local en http://localhost:5173 (con proxy anti-CORS)
+npm run build      # Verifica tipos TypeScript y genera dist/
+npm run lint       # Ejecuta oxlint
+npm run test:sim   # Ejecuta la suite de 12 simulaciones de paginación, gestos y caché LRU
+npm run cap:sync   # Sincroniza dist/ con el proyecto nativo Android (Capacitor 8)
 ```
 
-### Scripts disponibles
+### Estructura del repositorio
+```text
+Reader/
+├── .github/workflows/build-apk.yml   # Compilación automática del APK en GitHub Actions
+├── android/                          # Proyecto nativo Android (Capacitor 8)
+├── docs/assets/                      # Gráficos SVG animados de documentación
+├── scripts/                          # Automatización de PDF.js y simulaciones de lectura
+└── src/
+    ├── components/
+    │   ├── layout/                   # BottomNav, TopBar, MobileFrame
+    │   ├── library/                  # BookCard
+    │   └── modals/                   # ImportModal, SortModal
+    ├── views/                        # ReaderView, ExploreView, CollectionsView, RecentView, SettingsView
+    ├── services/                     # paginationEngine, pageCache, documentReader, fileProcessor, catalogApi
+    ├── db/                           # readerDb (Dexie / IndexedDB)
+    └── types/                        # Tipos TypeScript
+```
 
-| Comando | Descripción |
-| --- | --- |
-| `npm run dev` | Levanta Vite en `http://localhost:5173` (con `host: true` para probar desde tu celular en la misma red Wi-Fi). |
-| `npm run build` | Verifica tipos (`tsc -b`) y genera el bundle de producción en `dist/`. |
-| `npm run lint` | Ejecuta `oxlint` sobre todo el código fuente. |
-| `npm run test:sim` | Ejecuta las 12 simulaciones de paginación, gestos, LRU y cola priorizada (`node:test`). |
-| `npm run cap:sync` | Compila `dist/` y sincroniza activos y plugins con `android/`. |
-
----
-
-## Descargar el APK (sin instalar Java ni Android SDK)
-
-Cada `push` a la rama `main` (o ejecución manual desde **Run workflow**) compila automáticamente el APK en GitHub Actions:
-
-1. Abre la pestaña **[Actions → Build Android APK](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)**.
-2. Entra en la ejecución más reciente completada en verde.
-3. Descarga el artefacto **`Lumina-Reader-apk`** en la sección **Artifacts** e instálalo en tu dispositivo Android.
+</details>

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 200" width="960" height="200" role="img" aria-label="Lumina Reader Architecture Pipeline">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 200" width="960" height="200" role="img" aria-label="Cómo usar Lumina Reader en 4 pasos">
   <style>
     @keyframes dashFlow {
       to { stroke-dashoffset: -28; }
@@ -13,14 +13,13 @@
     .n3 { animation: nodeBreath 3.6s ease-in-out 1.8s infinite; }
     .n4 { animation: nodeBreath 3.6s ease-in-out 2.7s infinite; }
     .lbl { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 700; fill: #f5f0e6; }
-    .sub { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; fill: #a8a296; }
+    .sub { font-family: system-ui, -apple-system, sans-serif; font-size: 10.5px; fill: #a8a296; }
     .tag { font-family: system-ui, -apple-system, sans-serif; font-size: 9px; font-weight: 700; fill: #cfa070; letter-spacing: 1px; }
   </style>
 
   <rect x="1" y="1" width="958" height="198" rx="20" fill="#151413" stroke="#2d2b27" stroke-width="2" />
-  <text x="32" y="34" class="tag">ARQUITECTURA DE RENDERIZADO Y PAGINACIÓN OFFLINE-FIRST</text>
+  <text x="32" y="34" class="tag">DE LA DESCARGA A TU LECTURA EN 4 PASOS</text>
 
-  <!-- Connecting Animated Arrows -->
   <line class="flowLine" x1="216" y1="112" x2="262" y2="112" stroke="#cfa070" stroke-width="2.5" stroke-linecap="round" />
   <polygon points="262,107 272,112 262,117" fill="#cfa070" />
 
@@ -30,39 +29,35 @@
   <line class="flowLine" x1="692" y1="112" x2="738" y2="112" stroke="#cfa070" stroke-width="2.5" stroke-linecap="round" />
   <polygon points="738,107 748,112 738,117" fill="#cfa070" />
 
-  <!-- Node 1 -->
   <g transform="translate(32, 62)">
     <rect class="n1" x="0" y="0" width="184" height="100" rx="16" fill="#1f1e1c" stroke="#cfa070" stroke-width="1.5" />
-    <text x="16" y="26" class="tag">1. FUENTES</text>
-    <text x="16" y="50" class="lbl">Local &amp; APIs</text>
-    <text x="16" y="70" class="sub">PDF • EPUB • CBZ</text>
-    <text x="16" y="86" class="sub">MangaDex • OPDS</text>
+    <text x="16" y="26" class="tag">PASO 1</text>
+    <text x="16" y="50" class="lbl">Añade tus obras</text>
+    <text x="16" y="70" class="sub">Importa PDF, EPUB o CBZ</text>
+    <text x="16" y="86" class="sub">o busca en Explorar</text>
   </g>
 
-  <!-- Node 2 -->
   <g transform="translate(270, 62)">
     <rect class="n2" x="0" y="0" width="184" height="100" rx="16" fill="#1f1e1c" stroke="#cfa070" stroke-width="1.5" />
-    <text x="16" y="26" class="tag">2. MOTOR</text>
-    <text x="16" y="50" class="lbl">fileProcessor</text>
-    <text x="16" y="70" class="sub">PDF.js WASM offline</text>
-    <text x="16" y="86" class="sub">JSZip + Dexie DB</text>
+    <text x="16" y="26" class="tag">PASO 2</text>
+    <text x="16" y="50" class="lbl">Organiza a tu gusto</text>
+    <text x="16" y="70" class="sub">Crea colecciones propias,</text>
+    <text x="16" y="86" class="sub">favoritos y marcadores</text>
   </g>
 
-  <!-- Node 3 -->
   <g transform="translate(508, 62)">
     <rect class="n3" x="0" y="0" width="184" height="100" rx="16" fill="#1f1e1c" stroke="#cfa070" stroke-width="1.5" />
-    <text x="16" y="26" class="tag">3. MEMORIA</text>
-    <text x="16" y="50" class="lbl">LRU &amp; Queue</text>
-    <text x="16" y="70" class="sub">LruPageCache (16)</text>
-    <text x="16" y="86" class="sub">Abort &amp; pre-decode</text>
+    <text x="16" y="26" class="tag">PASO 3</text>
+    <text x="16" y="50" class="lbl">Ajusta tu pantalla</text>
+    <text x="16" y="70" class="sub">Elige tema, luz cálida,</text>
+    <text x="16" y="86" class="sub">modo zurdos y sentido</text>
   </g>
 
-  <!-- Node 4 -->
   <g transform="translate(746, 62)">
     <rect class="n4" x="0" y="0" width="184" height="100" rx="16" fill="#1f1e1c" stroke="#cfa070" stroke-width="1.5" />
-    <text x="16" y="26" class="tag">4. INTERFAZ</text>
-    <text x="16" y="50" class="lbl">ReaderView GPU</text>
-    <text x="16" y="70" class="sub">translate3d 1:1</text>
-    <text x="16" y="86" class="sub">RTL • LTR • Scroll</text>
+    <text x="16" y="26" class="tag">PASO 4</text>
+    <text x="16" y="50" class="lbl">Lee sin conexión</text>
+    <text x="16" y="70" class="sub">Todo vive en tu teléfono,</text>
+    <text x="16" y="86" class="sub">sin cuentas ni anuncios</text>
   </g>
 </svg>
