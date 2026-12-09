@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 200" width="960" height="200" role="img" aria-label="Lumina Reader Architecture Pipeline">
+  <style>
+    @keyframes dashFlow {
+      to { stroke-dashoffset: -28; }
+    }
+    @keyframes nodeBreath {
+      0%, 100% { stroke-opacity: 0.45; }
+      50% { stroke-opacity: 1; }
+    }
+    .flowLine { stroke-dasharray: 8 6; animation: dashFlow 1.2s linear infinite; }
+    .n1 { animation: nodeBreath 3.6s ease-in-out 0s infinite; }
+    .n2 { animation: nodeBreath 3.6s ease-in-out 0.9s infinite; }
+    .n3 { animation: nodeBreath 3.6s ease-in-out 1.8s infinite; }
+    .n4 { animation: nodeBreath 3.6s ease-in-out 2.7s infinite; }
+    .lbl { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 700; fill: #f5f0e6; }
+    .sub { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; fill: #a8a296; }
+    .tag { font-family: system-ui, -apple-system, sans-serif; font-size: 9px; font-weight: 700; fill: #cfa070; letter-spacing: 1px; }
+  </style>
+
+  <rect x="1" y="1" width="958" height="198" rx="20" fill="#151413" stroke="#2d2b27" stroke-width="2" />
+  <text x="32" y="34" class="tag">ARQUITECTURA DE RENDERIZADO Y PAGINACIÓN OFFLINE-FIRST</text>
+
+  <!-- Connecting Animated Arrows -->
+  <line class="flowLine" x1="216" y1="112" x2="262" y2="112" stroke="#cfa070" stroke-width="2.5" stroke-linecap="round" />
+  <polygon points="262,107 272,112 262,117" fill="#cfa070" />
+
+  <line class="flowLine" x1="454" y1="112" x2="500" y2="112" stroke="#cfa070" stroke-width="2.5" stroke-linecap="round" />
+  <polygon points="500,107 510,112 500,117" fill="#cfa070" />
+
+  <line class="flowLine" x1="692" y1="112" x2="738" y2="112" stroke="#cfa070" stroke-width="2.5" stroke-linecap="round" />
+  <polygon points="738,107 748,112 738,117" fill="#cfa070" />
+
+  <!-- Node 1 -->
+  <g transform="translate(32, 62)">
+    <rect class="n1" x="0" y="0" width="184" height="100" rx="16" fill="#1f1e1c" stroke="#cfa070" stroke-width="1.5" />
+    <text x="16" y="26" class="tag">1. FUENTES</text>
+    <text x="16" y="50" class="lbl">Local &amp; APIs</text>
+    <text x="16" y="70" class="sub">PDF • EPUB • CBZ</text>
+    <text x="16" y="86" class="sub">MangaDex • OPDS</text>
+  </g>
+
+  <!-- Node 2 -->
+  <g transform="translate(270, 62)">
+    <rect class="n2" x="0" y="0" width="184" height="100" rx="16" fill="#1f1e1c" stroke="#cfa070" stroke-width="1.5" />
+    <text x="16" y="26" class="tag">2. MOTOR</text>
+    <text x="16" y="50" class="lbl">fileProcessor</text>
+    <text x="16" y="70" class="sub">PDF.js WASM offline</text>
+    <text x="16" y="86" class="sub">JSZip + Dexie DB</text>
+  </g>
+
+  <!-- Node 3 -->
+  <g transform="translate(508, 62)">
+    <rect class="n3" x="0" y="0" width="184" height="100" rx="16" fill="#1f1e1c" stroke="#cfa070" stroke-width="1.5" />
+    <text x="16" y="26" class="tag">3. MEMORIA</text>
+    <text x="16" y="50" class="lbl">LRU &amp; Queue</text>
+    <text x="16" y="70" class="sub">LruPageCache (16)</text>
+    <text x="16" y="86" class="sub">Abort &amp; pre-decode</text>
+  </g>
+
+  <!-- Node 4 -->
+  <g transform="translate(746, 62)">
+    <rect class="n4" x="0" y="0" width="184" height="100" rx="16" fill="#1f1e1c" stroke="#cfa070" stroke-width="1.5" />
+    <text x="16" y="26" class="tag">4. INTERFAZ</text>
+    <text x="16" y="50" class="lbl">ReaderView GPU</text>
+    <text x="16" y="70" class="sub">translate3d 1:1</text>
+    <text x="16" y="86" class="sub">RTL • LTR • Scroll</text>
+  </g>
+</svg>

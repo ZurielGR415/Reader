@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 280" width="1000" height="280" role="img" aria-label="Lumina Reader Banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#121110" />
+      <stop offset="50%" stop-color="#191715" />
+      <stop offset="100%" stop-color="#131210" />
+    </linearGradient>
+    <radialGradient id="amberGlow" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#cfa070" stop-opacity="0.22" />
+      <stop offset="60%" stop-color="#cfa070" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#151413" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="accentBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#cfa070" stop-opacity="0" />
+      <stop offset="50%" stop-color="#cfa070" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#cfa070" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="pageGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f5f0e6" />
+      <stop offset="100%" stop-color="#d8cbb8" />
+    </linearGradient>
+  </defs>
+
+  <style>
+    @keyframes pulseGlow {
+      0%, 100% { opacity: 0.72; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.06); }
+    }
+    @keyframes floatSlow {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-6px); }
+    }
+    @keyframes pageFlip {
+      0%, 18% { transform: scaleX(1); opacity: 0.95; }
+      45% { transform: scaleX(0.08); opacity: 0.45; }
+      55% { transform: scaleX(-0.08); opacity: 0.45; }
+      82%, 100% { transform: scaleX(-1); opacity: 0.92; }
+    }
+    @keyframes driftA {
+      0%, 100% { transform: translate(0px, 0px); opacity: 0.25; }
+      50% { transform: translate(10px, -14px); opacity: 0.7; }
+    }
+    @keyframes driftB {
+      0%, 100% { transform: translate(0px, 0px); opacity: 0.2; }
+      50% { transform: translate(-12px, -10px); opacity: 0.6; }
+    }
+    @keyframes pillHighlight {
+      0%, 100% { stroke-opacity: 0.35; }
+      50% { stroke-opacity: 0.95; }
+    }
+    .glow { transform-origin: 500px 130px; animation: pulseGlow 5.5s ease-in-out infinite; }
+    .bookFloat { animation: floatSlow 4.2s ease-in-out infinite; }
+    .flipPage { transform-origin: 140px 140px; animation: pageFlip 3.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate; }
+    .dotA { animation: driftA 6s ease-in-out infinite; }
+    .dotB { animation: driftB 7.5s ease-in-out infinite; }
+    .pill1 { animation: pillHighlight 4s ease-in-out infinite; }
+    .pill2 { animation: pillHighlight 4s ease-in-out 0.8s infinite; }
+    .pill3 { animation: pillHighlight 4s ease-in-out 1.6s infinite; }
+    .pill4 { animation: pillHighlight 4s ease-in-out 2.4s infinite; }
+    .pill5 { animation: pillHighlight 4s ease-in-out 3.2s infinite; }
+    .title { font-family: Georgia, "Times New Roman", serif; font-size: 52px; font-weight: 700; fill: #f5f0e6; letter-spacing: 0.5px; }
+    .subtitle { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px; fill: #a8a296; letter-spacing: 0.2px; }
+    .pillText { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 11px; font-weight: 700; fill: #cfa070; letter-spacing: 0.8px; }
+    .eyebrow { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 11px; font-weight: 700; fill: #cfa070; letter-spacing: 2.2px; }
+  </style>
+
+  <!-- Card Frame -->
+  <rect x="1" y="1" width="998" height="278" rx="22" fill="url(#bgGrad)" stroke="#2d2b27" stroke-width="2" />
+  <ellipse class="glow" cx="500" cy="130" rx="420" ry="135" fill="url(#amberGlow)" />
+
+  <!-- Subtle Grid Accent -->
+  <line x1="250" y1="244" x2="750" y2="244" stroke="url(#accentBar)" stroke-width="1.5" />
+
+  <!-- Ambient Dust Particles -->
+  <circle class="dotA" cx="85" cy="72" r="2.5" fill="#cfa070" />
+  <circle class="dotB" cx="910" cy="84" r="3" fill="#cfa070" />
+  <circle class="dotA" cx="845" cy="215" r="2" fill="#f5f0e6" />
+  <circle class="dotB" cx="215" cy="210" r="2" fill="#cfa070" />
+  <circle class="dotA" cx="760" cy="52" r="1.8" fill="#f5f0e6" />
+
+  <!-- Animated Book Icon -->
+  <g class="bookFloat">
+    <rect x="64" y="64" width="152" height="152" rx="32" fill="#1f1e1c" stroke="#383530" stroke-width="1.5" />
+    <!-- Book Base Left & Right -->
+    <path d="M96 108 C112 104, 128 106, 140 114 L140 176 C128 168, 112 166, 96 170 Z" fill="#282623" stroke="#cfa070" stroke-width="2" stroke-linejoin="round" />
+    <path d="M184 108 C168 104, 152 106, 140 114 L140 176 C152 168, 168 166, 184 170 Z" fill="#282623" stroke="#cfa070" stroke-width="2" stroke-linejoin="round" />
+    <!-- Animated Turning Page -->
+    <path class="flipPage" d="M140 114 C153 107, 167 106, 180 110 L180 168 C167 164, 153 166, 140 174 Z" fill="url(#pageGrad)" stroke="#cfa070" stroke-width="1.5" stroke-linejoin="round" />
+    <!-- Spine Accent -->
+    <line x1="140" y1="112" x2="140" y2="177" stroke="#cfa070" stroke-width="2.5" stroke-linecap="round" />
+  </g>
+
+  <!-- Typography Block -->
+  <text x="252" y="88" class="eyebrow">OFFLINE-FIRST MOBILE &amp; ANDROID READER</text>
+  <text x="250" y="144" class="title">Lumina Reader</text>
+  <text x="252" y="176" class="subtitle">Lector interactivo de Manga, Cómics, PDF y EPUB con motor GPU 1:1 y explorador de APIs</text>
+
+  <!-- Animated Format Pills -->
+  <g transform="translate(252, 198)">
+    <rect class="pill1" x="0" y="0" width="76" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="38" y="18" text-anchor="middle" class="pillText">MANGA</text>
+
+    <rect class="pill2" x="86" y="0" width="66" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="119" y="18" text-anchor="middle" class="pillText">EPUB</text>
+
+    <rect class="pill3" x="162" y="0" width="98" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="211" y="18" text-anchor="middle" class="pillText">PDF WASM</text>
+
+    <rect class="pill4" x="270" y="0" width="84" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="312" y="18" text-anchor="middle" class="pillText">CBZ / ZIP</text>
+
+    <rect class="pill5" x="364" y="0" width="150" height="28" rx="14" fill="#23211e" stroke="#cfa070" stroke-width="1.2" />
+    <text x="439" y="18" text-anchor="middle" class="pillText">MANGADEX / OPDS</text>
+  </g>
+</svg>

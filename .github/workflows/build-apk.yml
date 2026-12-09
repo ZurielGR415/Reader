@@ -31,12 +31,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Ensure offline PDF.js decoders in public/pdfjs
-        run: |
-          mkdir -p public/pdfjs/wasm public/pdfjs/cmaps public/pdfjs/standard_fonts
-          cp -r node_modules/pdfjs-dist/wasm/* public/pdfjs/wasm/
-          cp -r node_modules/pdfjs-dist/cmaps/* public/pdfjs/cmaps/
-          cp -r node_modules/pdfjs-dist/standard_fonts/* public/pdfjs/standard_fonts/
+      - name: Run pagination & cache simulations
+        run: npm run test:sim
+
+      - name: Ensure offline PDF.js decoders
+        run: npm run setup:pdfjs
 
       - name: Build web bundle
         run: npm run build

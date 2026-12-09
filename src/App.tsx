@@ -2,17 +2,17 @@ import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useR
 import { createPortal } from 'react-dom';
 import type { Book, ReadingMode, ReaderSettings, ReaderTheme, SortOption } from './types/reader';
 import { db, initLocalDatabase, type StoredBook } from './db/readerDb';
-import { TopBar } from './components/TopBar';
-import { BottomNav } from './components/BottomNav';
-import type { NavTab } from './components/BottomNav';
-import { BookCard } from './components/BookCard';
-import { ReaderView } from './components/ReaderView';
-import { ImportModal } from './components/ImportModal';
-import { SettingsView } from './components/SettingsView';
-import { RecentView } from './components/RecentView';
-import { CollectionsView } from './components/CollectionsView';
-import { ExploreView } from './components/ExploreView';
-import { MobileFrame } from './components/MobileFrame';
+import { TopBar } from './components/layout/TopBar';
+import { BottomNav } from './components/layout/BottomNav';
+import type { NavTab } from './components/layout/BottomNav';
+import { BookCard } from './components/library/BookCard';
+import { ImportModal } from './components/modals/ImportModal';
+import { MobileFrame } from './components/layout/MobileFrame';
+import { ReaderView } from './views/ReaderView';
+import { SettingsView } from './views/SettingsView';
+import { RecentView } from './views/RecentView';
+import { CollectionsView } from './views/CollectionsView';
+import { ExploreView } from './views/ExploreView';
 import { BookOpen, Plus, Trash2 } from 'lucide-react';
 import { registerBackHandler, pushNavigationEntry } from './services/backButtonManager';
 

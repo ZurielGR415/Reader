@@ -1,12 +1,16 @@
 {
-  "name": "reader",
+  "name": "lumina-reader",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/setup-pdfjs.mjs",
+    "setup:pdfjs": "node scripts/setup-pdfjs.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test:sim": "node --test scripts/simulate-reader.ts",
+    "cap:sync": "npm run build && npx cap sync android",
     "preview": "vite preview"
   },
   "dependencies": {

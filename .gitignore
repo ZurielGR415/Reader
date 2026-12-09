@@ -7,10 +7,20 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Dependencies & Build Outputs
 node_modules
 dist
 dist-ssr
 *.local
+*.apk
+
+# Auto-generated offline PDF.js assets (populated by `npm run postinstall`)
+public/pdfjs/
+
+# Android local config & builds
+android/local.properties
+android/app/build/
+android/.gradle/
 
 # Editor directories and files
 .vscode/*
