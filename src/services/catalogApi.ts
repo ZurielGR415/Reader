@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 
 export type CatalogFormat = 'epub' | 'pdf' | 'cbz' | 'txt' | 'image' | 'unknown';
 
@@ -768,6 +769,184 @@ export function parseMangaDexCatalog(
   };
 }
 
+function getHeaderCaseInsensitive(
+  headers: Record<string, string> | undefined,
+  name: string
+): string {
+  if (!headers) return '';
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return v || '';
+  }
+  return '';
+}
+
+function base64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
+  const clean = base64.includes(',') ? base64.split(',').pop() || '' : base64;
+  const binary = atob(clean.replace(/\s+/g, ''));
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+interface TextHttpResult {
+  status: number;
+  ok: boolean;
+  contentType: string;
+  text: string;
+  jsonData?: unknown;
+}
+
+async function fetchTextOrJson(
+  targetUrl: string,
+  signal?: AbortSignal,
+  timeoutMs: number = 15000
+): Promise<TextHttpResult> {
+  if (Capacitor.isNativePlatform()) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    try {
+      const res = await CapacitorHttp.get({
+        url: targetUrl,
+        headers: {
+          'User-Agent': 'LuminaReader/1.0',
+          Accept: 'application/json, application/atom+xml, application/xml, text/xml, */*',
+        },
+        responseType: 'text',
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+      });
+
+      const status = Number(res.status || 0);
+      const ok = status >= 200 && status < 300;
+      const contentType = getHeaderCaseInsensitive(res.headers, 'content-type').toLowerCase();
+
+      if (res.data !== null && typeof res.data === 'object') {
+        return {
+          status,
+          ok,
+          contentType: contentType || 'application/json',
+          text: JSON.stringify(res.data),
+          jsonData: res.data,
+        };
+      }
+
+      return {
+        status,
+        ok,
+        contentType,
+        text: typeof res.data === 'string' ? res.data : String(res.data ?? ''),
+      };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      throw new Error(
+        err instanceof Error && err.message
+          ? `Error de red: ${err.message}`
+          : 'No se pudo conectar a la API desde el dispositivo.'
+      );
+    }
+  }
+
+  const response = await fetchWithCorsFallback(targetUrl, signal, timeoutMs);
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  const text = await response.text();
+  return {
+    status: response.status,
+    ok: response.ok,
+    contentType,
+    text,
+  };
+}
+
+async function fetchBinaryBytes(
+  targetUrl: string,
+  onProgress?: (percent: number | null) => void,
+  signal?: AbortSignal,
+  timeoutMs: number = 30000
+): Promise<{ bytes: Uint8Array<ArrayBuffer>; contentType: string }> {
+  if (Capacitor.isNativePlatform()) {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const res = await CapacitorHttp.get({
+      url: targetUrl,
+      headers: {
+        'User-Agent': 'LuminaReader/1.0',
+      },
+      responseType: 'arraybuffer',
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+    });
+    const status = Number(res.status || 0);
+    if (status < 200 || status >= 300) {
+      throw new Error(`Error al descargar archivo (HTTP ${status}).`);
+    }
+    const contentType =
+      getHeaderCaseInsensitive(res.headers, 'content-type') ||
+      'application/octet-stream';
+    if (typeof res.data !== 'string') {
+      throw new Error('Respuesta binaria inválida desde el servidor.');
+    }
+    const bytes = base64ToUint8Array(res.data);
+    if (bytes.byteLength > MAX_DOWNLOAD_BYTES) {
+      throw new Error('El archivo supera el límite de 150 MB para almacenamiento local.');
+    }
+    onProgress?.(100);
+    return { bytes, contentType };
+  }
+
+  const response = await fetchWithCorsFallback(targetUrl, signal, timeoutMs);
+  if (!response.ok) {
+    throw new Error(`Error al descargar el archivo (HTTP ${response.status}).`);
+  }
+
+  const contentLengthHeader = response.headers.get('content-length');
+  const totalBytes = contentLengthHeader ? Number(contentLengthHeader) : 0;
+  if (totalBytes > MAX_DOWNLOAD_BYTES) {
+    throw new Error('El archivo supera el límite de 150 MB para almacenamiento local.');
+  }
+
+  const contentType =
+    response.headers.get('content-type') || 'application/octet-stream';
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let loaded = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        loaded += value.byteLength;
+        if (loaded > MAX_DOWNLOAD_BYTES) {
+          reader.cancel().catch(() => {});
+          throw new Error('El archivo supera el límite de 150 MB para almacenamiento local.');
+        }
+        chunks.push(new Uint8Array(value));
+        if (totalBytes > 0) {
+          onProgress?.(Math.min(100, Math.round((loaded / totalBytes) * 100)));
+        }
+      }
+    }
+
+    const merged = new Uint8Array(new ArrayBuffer(loaded));
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { bytes: merged, contentType };
+  }
+
+  const buf = await response.arrayBuffer();
+  return { bytes: new Uint8Array(buf), contentType };
+}
+
 export async function fetchMangaDexChapters(
   mangaId: string,
   languages: string[] = ['es', 'es-la', 'en'],
@@ -788,12 +967,12 @@ export async function fetchMangaDexChapters(
     url.searchParams.append('translatedLanguage[]', lang);
   }
 
-  const response = await fetchWithCorsFallback(url.toString(), signal);
-  if (!response.ok) {
-    throw new Error(`No se pudieron cargar los capítulos (HTTP ${response.status}).`);
+  const res = await fetchTextOrJson(url.toString(), signal, 15000);
+  if (!res.ok) {
+    throw new Error(`No se pudieron cargar los capítulos (HTTP ${res.status}).`);
   }
 
-  const json = (await response.json()) as Record<string, unknown>;
+  const json = (res.jsonData ?? JSON.parse(res.text)) as Record<string, unknown>;
   const data = Array.isArray(json.data)
     ? (json.data as Array<Record<string, unknown>>)
     : [];
@@ -839,15 +1018,16 @@ export async function downloadMangaDexChapterAsCbz(
 ): Promise<File> {
   onProgress?.(0, 'Conectando al servidor...');
 
-  const atHomeRes = await fetchWithCorsFallback(
+  const atHomeRes = await fetchTextOrJson(
     `https://api.mangadex.org/at-home/server/${encodeURIComponent(chapter.id)}`,
-    signal
+    signal,
+    15000
   );
   if (!atHomeRes.ok) {
     throw new Error(`Error al obtener páginas del capítulo (HTTP ${atHomeRes.status}).`);
   }
 
-  const atHome = (await atHomeRes.json()) as {
+  const atHome = (atHomeRes.jsonData ?? JSON.parse(atHomeRes.text)) as {
     baseUrl?: string;
     chapter?: { hash?: string; data?: string[]; dataSaver?: string[] };
   };
@@ -881,15 +1061,11 @@ export async function downloadMangaDexChapterAsCbz(
       batch.map(async (fileName, batchOffset) => {
         const index = start + batchOffset;
         const pageUrl = `${baseUrl}/${qualityPath}/${hash}/${fileName}`;
-        const res = await fetchWithCorsFallback(pageUrl, signal);
-        if (!res.ok) {
-          throw new Error(`Falló la descarga de la página ${index + 1} (HTTP ${res.status}).`);
-        }
-        const buf = await res.arrayBuffer();
+        const { bytes } = await fetchBinaryBytes(pageUrl, undefined, signal, 25000);
         const extMatch = fileName.match(/\.(jpg|jpeg|png|webp|gif|avif)$/i);
         const ext = extMatch ? extMatch[0].toLowerCase() : '.jpg';
         const padded = String(index + 1).padStart(4, '0');
-        zip.file(`${padded}${ext}`, buf);
+        zip.file(`${padded}${ext}`, bytes);
 
         completed += 1;
         onProgress?.(
@@ -932,7 +1108,7 @@ export async function fetchCatalogFromApi(
     }
   }
 
-  const response = await fetchWithCorsFallback(url, signal, 15000);
+  const response = await fetchTextOrJson(url, signal, 15000);
 
   if (!response.ok) {
     if (response.status === 504) {
@@ -941,19 +1117,19 @@ export async function fetchCatalogFromApi(
     throw new Error(`La API respondió con estado HTTP ${response.status}.`);
   }
 
-  const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  const rawText = await response.text();
-  const trimmed = rawText.trim();
+  const contentType = response.contentType;
+  const trimmed = response.text.trim();
 
-  if (!trimmed) {
+  if (!trimmed && response.jsonData === undefined) {
     throw new Error('La API devolvió una respuesta vacía.');
   }
 
   const looksLikeXml =
-    contentType.includes('xml') ||
-    contentType.includes('atom') ||
-    trimmed.startsWith('<?xml') ||
-    trimmed.startsWith('<feed');
+    response.jsonData === undefined &&
+    (contentType.includes('xml') ||
+      contentType.includes('atom') ||
+      trimmed.startsWith('<?xml') ||
+      trimmed.startsWith('<feed'));
 
   if (looksLikeXml) {
     const parsed = { ...parseOpdsXml(trimmed, url), usedRemoteQuery };
@@ -962,7 +1138,7 @@ export async function fetchCatalogFromApi(
   }
 
   try {
-    const json = JSON.parse(trimmed);
+    const json = response.jsonData !== undefined ? response.jsonData : JSON.parse(trimmed);
     const mangaDexParsed = parseMangaDexCatalog(json, url);
     if (mangaDexParsed) {
       const finalRes = { ...mangaDexParsed, usedRemoteQuery };
@@ -974,7 +1150,7 @@ export async function fetchCatalogFromApi(
     return parsed;
   } catch {
     throw new Error(
-      'Formato no soportado. La API debe responder JSON, MangaDex API o un catálogo OPDS (XML/Atom).'
+      `Formato no soportado (${contentType || 'desconocido'}). La API debe responder JSON, MangaDex API o un catálogo OPDS.`
     );
   }
 }
@@ -992,46 +1168,15 @@ export async function downloadCatalogFile(
   };
 
   onProgress?.(null);
-  const response = await fetchWithCorsFallback(chosen.url, signal);
+  const { bytes, contentType: detectedMime } = await fetchBinaryBytes(
+    chosen.url,
+    onProgress,
+    signal,
+    45000
+  );
 
-  if (!response.ok) {
-    throw new Error(`Error al descargar el archivo (HTTP ${response.status}).`);
-  }
-
-  const contentLengthHeader = response.headers.get('content-length');
-  const totalBytes = contentLengthHeader ? Number(contentLengthHeader) : 0;
-  if (totalBytes > MAX_DOWNLOAD_BYTES) {
-    throw new Error('El archivo supera el límite de 150 MB para almacenamiento local.');
-  }
-
-  let blob: Blob;
-  const contentType =
-    response.headers.get('content-type') || chosen.mimeType || 'application/octet-stream';
-
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader();
-    const chunks: Uint8Array<ArrayBuffer>[] = [];
-    let loaded = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        loaded += value.byteLength;
-        if (loaded > MAX_DOWNLOAD_BYTES) {
-          reader.cancel().catch(() => {});
-          throw new Error('El archivo supera el límite de 150 MB para almacenamiento local.');
-        }
-        chunks.push(new Uint8Array(value));
-        if (totalBytes > 0) {
-          onProgress?.(Math.min(100, Math.round((loaded / totalBytes) * 100)));
-        }
-      }
-    }
-    blob = new Blob(chunks, { type: contentType });
-  } else {
-    blob = await response.blob();
-  }
+  const contentType = detectedMime || chosen.mimeType || 'application/octet-stream';
+  const blob = new Blob([bytes], { type: contentType });
 
   const detectedFormat =
     chosen.format !== 'unknown'
