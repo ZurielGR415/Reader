@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -49,10 +52,26 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Prepare APK artifact
+      - name: Prepare APK file
         run: cp android/app/build/outputs/apk/debug/app-debug.apk Lumina-Reader.apk
 
-      - name: Upload Lumina-Reader.apk
+      - name: Publish direct download in GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          NOTES="Versión compilada automáticamente desde \`main\` (\`${SHORT_SHA}\`). Toca **Lumina-Reader.apk** abajo para instalarla en Android."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest Lumina-Reader.apk --clobber
+            gh release edit latest --title "Lumina Reader — Última versión" --notes "$NOTES" --latest
+          else
+            gh release create latest Lumina-Reader.apk \
+              --title "Lumina Reader — Última versión" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+      - name: Upload Lumina-Reader.apk artifact
         uses: actions/upload-artifact@v4
         with:
           name: Lumina-Reader-apk

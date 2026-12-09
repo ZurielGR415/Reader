@@ -4,8 +4,9 @@
 
 <br />
 
-[![Descargar APK](https://img.shields.io/badge/Android-Descargar_APK-cfa070?style=for-the-badge&logo=android&logoColor=151413)](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)
-[![Estado de Compilación](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml/badge.svg)](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)
+[![Descargar APK para Android](https://img.shields.io/badge/Descargar_APK_Directo-Lumina--Reader.apk-cfa070?style=for-the-badge&logo=android&logoColor=151413)](https://github.com/ZurielGR415/Reader/releases/latest/download/Lumina-Reader.apk)
+[![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f1e1c?style=for-the-badge&logo=github&logoColor=f5f0e6)](https://github.com/ZurielGR415/Reader/releases/latest)
+[![Build](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml/badge.svg)](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)
 
 **Tu biblioteca portátil de Manga, Cómics, Libros y PDF — privada, rápida y 100 % sin conexión.**
 Sin registros, sin anuncios y sin subir tus archivos a ningún servidor externo.
@@ -42,10 +43,9 @@ Sin registros, sin anuncios y sin subir tus archivos a ningún servidor externo.
   <img src="./docs/assets/how-to-use.svg" alt="Cómo empezar a usar Lumina Reader" width="100%" />
 </div>
 
-### Instalar en Android
-1. Entra a **[Actions → Build Android APK](https://github.com/ZurielGR415/Reader/actions/workflows/build-apk.yml)**.
-2. Selecciona la compilación más reciente marcada en verde.
-3. Baja a la sección **Artifacts**, descarga **`Lumina-Reader-apk`**, descomprime el archivo e instala `Lumina-Reader.apk` en tu teléfono.
+### Instalar en Android (1 clic)
+1. Toca aquí para descargar el instalador directo: **[Descargar Lumina-Reader.apk](https://github.com/ZurielGR415/Reader/releases/latest/download/Lumina-Reader.apk)** *(también disponible en la barra lateral derecha bajo **Releases**)*.
+2. Abre el archivo `Lumina-Reader.apk` en tu teléfono Android y pulsa **Instalar** *(si Android te pide permiso para instalar desde el navegador, acéptalo)*.
 
 ### Añadir tu primer libro o manga
 - **Desde tu teléfono:** abre **Biblioteca**, toca el botón **`+`** y selecciona cualquier archivo `.pdf`, `.epub`, `.cbz`, `.zip` o `.txt`.
