@@ -43,17 +43,6 @@ type ItemImportState =
   | { status: 'done'; book: Book }
   | { status: 'error'; message: string };
 
-const PRESET_SOURCES = [
-  {
-    name: 'MangaDex (ES)',
-    url: 'https://api.mangadex.org/manga?availableTranslatedLanguage[]=es&order[followedCount]=desc',
-  },
-  {
-    name: 'Gutendex (ES)',
-    url: 'https://gutendex.com/books?languages=es',
-  },
-];
-
 function createApiSourceRecord(name: string, url: string): ApiSource {
   const now = Date.now();
   return {
@@ -614,39 +603,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           </button>
         </div>
 
-        {/* Save source + Quick presets */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <span style={{ color: 'var(--text-muted)' }} className="text-[10px]">
-              Probar:
-            </span>
-            {PRESET_SOURCES.map((preset) => (
-              <button
-                key={preset.url}
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  void loadCatalog(preset.url, '');
-                }}
-                style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor:
-                    connectedUrl === preset.url
-                      ? 'var(--accent)'
-                      : 'var(--border-subtle)',
-                  color:
-                    connectedUrl === preset.url
-                      ? 'var(--accent)'
-                      : 'var(--text-secondary)',
-                }}
-                className="px-2 py-1 rounded-lg border text-[10px] font-medium transition active:scale-95 hover:opacity-90"
-              >
-                {preset.name}
-              </button>
-            ))}
-          </div>
-
-          {apiUrlInput.trim() && !isCurrentSourceSaved && (
+        {/* Save source action */}
+        {apiUrlInput.trim() && !isCurrentSourceSaved && (
+          <div className="flex items-center justify-end">
             <button
               type="button"
               onClick={handleSaveSource}
@@ -660,8 +619,8 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               <BookmarkPlus size={12} />
               <span>Guardar API</span>
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </form>
 
       {/* Saved API Sources Strip */}
@@ -906,7 +865,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               Conecta tu primera fuente
             </h3>
             <p style={{ color: 'var(--text-muted)' }} className="text-[11px] leading-relaxed">
-              Pega el enlace de una API JSON (como Gutendex o tu servidor propio) o un feed OPDS. También puedes usar <code className="px-1 py-0.5 rounded bg-black/20">{'{query}'}</code> en la URL para búsqueda remota.
+              Pega el enlace de la API JSON o catálogo OPDS de tu preferencia para explorar e importar archivos. Puedes usar <code className="px-1 py-0.5 rounded bg-black/20">{'{query}'}</code> en la URL para búsqueda remota.
             </p>
           </div>
         </div>

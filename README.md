@@ -32,7 +32,7 @@ Sin registros, sin anuncios y sin subir tus archivos a ningún servidor externo.
   - Toca el centro para mostrar u ocultar los controles, o haz doble toque en el centro (o pellizca) para hacer zoom.
   - Activa el **Modo para Zurdos** si prefieres avanzar con el pulgar izquierdo.
 - **Descansa la vista de noche:** elige entre 4 temas (*Sumi Ink*, *Tinta Pura OLED*, *Papel Washi* y *Lino*) y regula el **filtro protector de luz cálida**.
-- **Pestaña Explorar (Brújula):** conecta tus catálogos favoritos —incluyendo **MangaDex**, **Gutendex** o servidores propios **OPDS** como Komga, Kavita y Calibre-Web— para buscar obras y descargar capítulos directo a tu biblioteca.
+- **Pestaña Explorar (Brújula):** conecta el enlace de cualquier API JSON o catálogo OPDS de tu preferencia (como tu propio servidor Komga, Kavita o Calibre-Web) para buscar e importar obras directamente a tu biblioteca.
 - **Tus libros siempre seguros:** guarda marcadores por página, organiza tus obras en colecciones personalizadas y exporta o restaura una **copia de seguridad (`.json`)** cuando cambies de dispositivo.
 
 ---
@@ -49,7 +49,7 @@ Sin registros, sin anuncios y sin subir tus archivos a ningún servidor externo.
 
 ### Añadir tu primer libro o manga
 - **Desde tu teléfono:** abre **Biblioteca**, toca el botón **`+`** y selecciona cualquier archivo `.pdf`, `.epub`, `.cbz`, `.zip` o `.txt`.
-- **Desde internet:** abre la pestaña **Explorar** (ícono de brújula), pega el enlace de tu API o toca **MangaDex (ES)** para buscar mangas y descargar capítulos listos para leer sin conexión.
+- **Desde una API propia o catálogo externo:** abre la pestaña **Explorar** (ícono de brújula), pega el enlace de tu API JSON o catálogo OPDS y descarga tus archivos listos para leer sin conexión.
 
 ---
 
