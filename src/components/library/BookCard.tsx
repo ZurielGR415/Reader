@@ -17,9 +17,10 @@ export const BookCard: React.FC<BookCardProps> = ({
   onToggleFavorite,
   onDeleteBook,
 }) => {
+  const safeTotalPages = Math.max(1, book.totalPages || 1);
   const progressPercent = Math.min(
     100,
-    Math.round((book.currentPage / book.totalPages) * 100)
+    Math.max(0, Math.round((book.currentPage / safeTotalPages) * 100))
   );
 
   const getFormatLabel = () => {
@@ -50,7 +51,7 @@ export const BookCard: React.FC<BookCardProps> = ({
           backgroundColor: 'var(--bg-card)',
           borderColor: 'var(--border-subtle)',
         }}
-        className="group flex gap-3.5 p-2.5 border rounded-2xl cursor-pointer transition-all duration-200 active:scale-[0.99] shadow-sm hover:border-[var(--border-card)]"
+        className="w-full min-w-0 overflow-hidden group flex gap-3.5 p-2.5 border rounded-2xl cursor-pointer transition-all duration-200 active:scale-[0.99] shadow-sm hover:border-[var(--border-card)]"
       >
         {/* Cover thumbnail con lomo táctil */}
         <div className="book-spine relative w-18 h-26 flex-shrink-0 rounded-lg overflow-hidden bg-stone-900 book-shadow">
@@ -207,7 +208,7 @@ export const BookCard: React.FC<BookCardProps> = ({
             color: 'var(--text-primary)',
             fontFamily: 'var(--font-serif)',
           }}
-          className="text-xs sm:text-sm font-medium leading-snug line-clamp-2 group-hover:text-[var(--accent)] transition-colors"
+          className="text-xs sm:text-sm font-medium leading-snug line-clamp-2 break-words [overflow-wrap:anywhere] group-hover:text-[var(--accent)] transition-colors"
         >
           {book.title}
         </h3>

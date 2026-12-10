@@ -13,6 +13,7 @@ import {
   ArrowUpAZ,
 } from 'lucide-react';
 import type { SortOption } from '../../types/reader';
+import { pushNavigationEntry, registerBackHandler } from '../../services/backButtonManager';
 
 interface SortModalProps {
   isOpen: boolean;
@@ -27,16 +28,21 @@ export const SortModal: React.FC<SortModalProps> = ({
   sortBy,
   onSortChange,
 }) => {
-  // Lock background scroll when modal is open
+  // Lock background scroll & close on Android Back button when modal is open
   useEffect(() => {
-    if (isOpen) {
-      const originalOverflow = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-      return () => {
-        document.body.style.overflow = originalOverflow;
-      };
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    pushNavigationEntry();
+    const unregister = registerBackHandler(() => {
+      onClose();
+      return true;
+    });
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      unregister();
+    };
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 

@@ -301,8 +301,18 @@ export function App() {
   const handleConfirmDeleteBook = async () => {
     if (!bookToDelete) return;
     const id = bookToDelete.id;
+
+    // Cancel any pending debounced progress save for this book
+    const pendingTimer = progressTimersRef.current.get(id);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      progressTimersRef.current.delete(id);
+    }
+    pendingProgressRef.current.delete(id);
+
     try {
       await db.books.delete(id);
+      await db.bookmarks.where('bookId').equals(id).delete();
       setBooks((prev) => prev.filter((b) => b.id !== id));
       // Remove from any custom collections
       const cols = await db.collections.toArray();
@@ -370,7 +380,6 @@ export function App() {
   };
 
   const handleOpenImport = () => {
-    pushNavigationEntry();
     setIsImportOpen(true);
   };
 

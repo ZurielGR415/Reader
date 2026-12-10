@@ -100,7 +100,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     () => settings.defaultTheme || (localStorage.getItem('lumina_theme') as ReaderTheme) || 'dark'
   );
   const [fontSize, setFontSize] = useState<number>(settings.fontSize || 18);
-  const [fontFamily, setFontFamily] = useState<'sans' | 'serif' | 'mono'>('serif');
+  const [fontFamily, setFontFamily] = useState<'sans' | 'serif' | 'mono'>(
+    settings.fontFamily || 'serif'
+  );
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showTapHint, setShowTapHint] = useState<boolean>(true);
@@ -364,6 +366,52 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       setTheme(settings.defaultTheme);
     }
   }, [settings.defaultTheme]);
+
+  // Screen Wake Lock when "Mantener Pantalla Activa" is enabled
+  useEffect(() => {
+    if (!settings.keepScreenAwake) return;
+    if (typeof navigator === 'undefined') return;
+    const wakeLockApi = (
+      navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      }
+    ).wakeLock;
+    if (!wakeLockApi) return;
+
+    let active = true;
+    let sentinel: { release: () => Promise<void> } | null = null;
+
+    const acquire = async () => {
+      try {
+        const lock = await wakeLockApi.request('screen');
+        if (!active) {
+          void lock.release().catch(() => {});
+          return;
+        }
+        sentinel = lock;
+      } catch {
+        // Ignore when browser/WebView denies wake lock (e.g. low battery)
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && active) {
+        void acquire();
+      }
+    };
+
+    void acquire();
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (sentinel) {
+        void sentinel.release().catch(() => {});
+        sentinel = null;
+      }
+    };
+  }, [settings.keepScreenAwake]);
 
   // Synchronously position carousel track on page change and animate smoothly on GPU
   useLayoutEffect(() => {
@@ -1954,7 +2002,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </span>
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => setFontSize((s) => Math.max(14, s - 2))}
+                      onClick={() => {
+                        const next = Math.max(14, fontSize - 2);
+                        setFontSize(next);
+                        onUpdateSettings({ fontSize: next });
+                      }}
                       style={{
                         backgroundColor: 'var(--bg-elevated)',
                         borderColor: 'var(--border-subtle)',
@@ -1966,7 +2018,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     </button>
                     <span className="text-xs font-mono w-6 text-center">{fontSize}</span>
                     <button
-                      onClick={() => setFontSize((s) => Math.min(28, s + 2))}
+                      onClick={() => {
+                        const next = Math.min(28, fontSize + 2);
+                        setFontSize(next);
+                        onUpdateSettings({ fontSize: next });
+                      }}
                       style={{
                         backgroundColor: 'var(--bg-elevated)',
                         borderColor: 'var(--border-subtle)',
@@ -1985,7 +2041,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </span>
                   <div className="flex gap-1">
                     <button
-                      onClick={() => setFontFamily('serif')}
+                      onClick={() => {
+                        setFontFamily('serif');
+                        onUpdateSettings({ fontFamily: 'serif' });
+                      }}
                       style={
                         fontFamily === 'serif'
                           ? {
@@ -2003,7 +2062,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       Serif
                     </button>
                     <button
-                      onClick={() => setFontFamily('sans')}
+                      onClick={() => {
+                        setFontFamily('sans');
+                        onUpdateSettings({ fontFamily: 'sans' });
+                      }}
                       style={
                         fontFamily === 'sans'
                           ? {

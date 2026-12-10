@@ -33,6 +33,7 @@ import {
   type MangaDexChapter,
 } from '../services/catalogApi';
 import { processLocalFile } from '../services/fileProcessor';
+import { pushNavigationEntry, registerBackHandler } from '../services/backButtonManager';
 
 interface ExploreViewProps {
   existingBooks: Book[];
@@ -265,6 +266,18 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // Close MangaDex Chapter Picker Modal on Android Back button / gesture
+  useEffect(() => {
+    if (!activeManga) return;
+    pushNavigationEntry();
+    const unregister = registerBackHandler(() => {
+      chapterAbortRef.current?.abort();
+      setActiveManga(null);
+      return true;
+    });
+    return () => unregister();
+  }, [activeManga]);
 
   const loadMangaChapters = async (
     manga: CatalogItem,

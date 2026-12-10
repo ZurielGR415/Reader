@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Smartphone,
@@ -11,9 +11,11 @@ import {
   FileJson,
   X,
   CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import type { ReaderSettings, ReaderTheme } from '../types/reader';
-import { db } from '../db/readerDb';
+import { db, type ApiSource, type StoredBook } from '../db/readerDb';
+import { pushNavigationEntry, registerBackHandler } from '../services/backButtonManager';
 
 interface SettingsViewProps {
   settings: ReaderSettings;
@@ -27,9 +29,17 @@ interface BackupPayload {
   exportDate: string;
   appName: string;
   settings?: ReaderSettings;
-  books?: any[];
+  books?: Array<Omit<StoredBook, 'fileData'> & { fileData?: unknown }>;
   collections?: any[];
   bookmarks?: any[];
+  apiSources?: ApiSource[];
+}
+
+function isBinaryFileData(value: unknown): value is Blob | ArrayBuffer {
+  if (!value || typeof value !== 'object') return false;
+  if (typeof Blob !== 'undefined' && value instanceof Blob) return true;
+  if (value instanceof ArrayBuffer) return true;
+  return false;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -38,29 +48,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   totalBooks,
   onReloadDatabase,
 }) => {
-  const [backupToast, setBackupToast] = useState<string | null>(null);
+  const [backupToast, setBackupToast] = useState<{ text: string; isError?: boolean } | null>(null);
   const [pendingBackup, setPendingBackup] = useState<BackupPayload | null>(null);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreSuccess, setRestoreSuccess] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // EXPORT BACKUP TO JSON FILE
+  const showBackupToast = (text: string, isError: boolean = false) => {
+    setBackupToast({ text, isError });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setBackupToast(null), 3500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Close Restore Modal on Android Back button / gesture
+  useEffect(() => {
+    if (!pendingBackup) return;
+    pushNavigationEntry();
+    const unregister = registerBackHandler(() => {
+      if (!isRestoring) {
+        setPendingBackup(null);
+      }
+      return true;
+    });
+    return () => unregister();
+  }, [pendingBackup, isRestoring]);
+
+  // EXPORT BACKUP TO JSON FILE (strips non-serializable binary fileData cleanly)
   const handleExportBackup = async () => {
     try {
       const allBooks = await db.books.toArray();
       const allCollections = await db.collections.toArray();
       const allBookmarks = await db.bookmarks.toArray();
+      const allApiSources = await db.apiSources.toArray();
+
+      const sanitizedBooks = allBooks.map((book) => {
+        const copy: Partial<StoredBook> = { ...book };
+        delete copy.fileData;
+        return copy as Omit<StoredBook, 'fileData'>;
+      });
 
       const backupData: BackupPayload = {
-        version: 1,
+        version: 2,
         exportDate: new Date().toISOString(),
         appName: 'Lumina Reader',
         settings,
-        books: allBooks,
+        books: sanitizedBooks,
         collections: allCollections,
         bookmarks: allBookmarks,
+        apiSources: allApiSources,
       };
 
       const jsonStr = JSON.stringify(backupData, null, 2);
@@ -75,11 +119,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      setBackupToast('✓ Copia de seguridad exportada con éxito');
-      setTimeout(() => setBackupToast(null), 3500);
+      showBackupToast('Copia de seguridad exportada con éxito');
     } catch (err) {
       console.error('Error generating backup:', err);
-      alert('Error al exportar la copia de seguridad.');
+      showBackupToast('Error al exportar la copia de seguridad.', true);
     }
   };
 
@@ -100,8 +143,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const text = await file.text();
       const parsed: BackupPayload = JSON.parse(text);
 
-      if (!parsed.books && !parsed.collections) {
-        alert('El archivo seleccionado no es una copia de seguridad válida de Lumina Reader.');
+      if (!parsed.books && !parsed.collections && !parsed.apiSources) {
+        showBackupToast(
+          'El archivo no es una copia de seguridad válida de Lumina Reader.',
+          true
+        );
         return;
       }
 
@@ -110,25 +156,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setRestoreSuccess(false);
     } catch (err) {
       console.error('Error parsing backup JSON:', err);
-      alert('El archivo no tiene un formato JSON válido.');
+      showBackupToast('El archivo seleccionado no tiene un formato JSON válido.', true);
     }
   };
 
-  // EXECUTE RESTORE
+  // EXECUTE RESTORE (preserves local binary fileData in merge mode & strips corrupted `{}` payloads)
   const handleExecuteRestore = async () => {
     if (!pendingBackup) return;
     setIsRestoring(true);
 
     try {
-      if (restoreMode === 'replace') {
+      const existingBooksMap = new Map<string, StoredBook>();
+      if (restoreMode === 'merge') {
+        const existing = await db.books.toArray();
+        for (const b of existing) {
+          existingBooksMap.set(b.id, b);
+        }
+      } else {
         await db.books.clear();
         await db.collections.clear();
         await db.bookmarks.clear();
+        await db.apiSources.clear();
       }
 
-      // Restore Books
+      // Restore Books safely without overwriting local binary fileData with `{}` or undefined
       if (pendingBackup.books && pendingBackup.books.length > 0) {
-        await db.books.bulkPut(pendingBackup.books);
+        const safeBooks: StoredBook[] = pendingBackup.books.map((rawBook) => {
+          const { fileData: rawFileData, ...rest } = rawBook;
+          const localMatch = existingBooksMap.get(rest.id);
+          const preservedFileData = isBinaryFileData(rawFileData)
+            ? rawFileData
+            : localMatch?.fileData;
+          return {
+            ...rest,
+            addedAt: typeof rest.addedAt === 'number' ? rest.addedAt : Date.now(),
+            ...(preservedFileData ? { fileData: preservedFileData } : {}),
+          } as StoredBook;
+        });
+        await db.books.bulkPut(safeBooks);
       }
 
       // Restore Collections
@@ -139,6 +204,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       // Restore Bookmarks
       if (pendingBackup.bookmarks && pendingBackup.bookmarks.length > 0) {
         await db.bookmarks.bulkPut(pendingBackup.bookmarks);
+      }
+
+      // Restore saved Explore API sources
+      if (pendingBackup.apiSources && pendingBackup.apiSources.length > 0) {
+        await db.apiSources.bulkPut(pendingBackup.apiSources);
       }
 
       // Restore Settings if present
@@ -159,7 +229,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }, 2000);
     } catch (err) {
       console.error('Error restoring backup:', err);
-      alert('Ocurrió un error al restaurar los datos en el dispositivo.');
+      showBackupToast('Ocurrió un error al restaurar los datos en el dispositivo.', true);
       setIsRestoring(false);
     }
   };
@@ -173,9 +243,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     >
       {/* Toast Alert */}
       {backupToast && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border border-emerald-500/50 text-emerald-300 text-xs px-4 py-2 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-fade-in pointer-events-none">
-          <CheckCircle2 size={15} className="text-emerald-400" />
-          <span className="font-semibold">{backupToast}</span>
+        <div
+          className={`fixed top-5 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border text-xs px-4 py-2 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-fade-in pointer-events-none max-w-[90vw] ${
+            backupToast.isError
+              ? 'border-red-500/50 text-red-300'
+              : 'border-emerald-500/50 text-emerald-300'
+          }`}
+        >
+          {backupToast.isError ? (
+            <AlertCircle size={15} className="text-red-400 flex-shrink-0" />
+          ) : (
+            <CheckCircle2 size={15} className="text-emerald-400 flex-shrink-0" />
+          )}
+          <span className="font-semibold truncate">{backupToast.text}</span>
         </div>
       )}
 

@@ -357,9 +357,14 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                   style={{ color: 'var(--text-muted)' }}
                   className="text-[11px] font-medium"
                 >
-                  {isViewingFavorites
-                    ? `${favoriteBooks.length} ${favoriteBooks.length === 1 ? 'título' : 'títulos'}`
-                    : `${activeCustomCollection?.bookIds.length || 0} títulos`}
+                  {(() => {
+                    const count = isViewingFavorites
+                      ? favoriteBooks.length
+                      : activeCustomCollection
+                        ? books.filter((b) => activeCustomCollection.bookIds.includes(b.id)).length
+                        : 0;
+                    return `${count} ${count === 1 ? 'título' : 'títulos'}`;
+                  })()}
                 </span>
                 {!isViewingFavorites && activeCustomCollection && (
                   <button

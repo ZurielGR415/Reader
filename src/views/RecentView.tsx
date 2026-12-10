@@ -1,10 +1,15 @@
 import React from 'react';
 import type { Book } from '../types/reader';
-import { Clock, Play } from 'lucide-react';
+import { BookOpen, Clock, Play } from 'lucide-react';
 
 interface RecentViewProps {
   books: Book[];
   onSelect: (book: Book) => void;
+}
+
+function safeProgressPercent(currentPage: number, totalPages: number): number {
+  const safeTotal = Math.max(1, totalPages || 1);
+  return Math.min(100, Math.max(0, Math.round((currentPage / safeTotal) * 100)));
 }
 
 export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
@@ -81,12 +86,16 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
           className="group relative overflow-hidden rounded-2xl border p-4 shadow-sm cursor-pointer active:scale-[0.99] transition-all hover:border-[var(--border-card)]"
         >
           <div className="flex gap-4 items-center">
-            <div className="book-spine relative w-22 h-34 flex-shrink-0 rounded-xl overflow-hidden book-shadow border border-stone-800/40">
-              <img
-                src={heroBook.coverUrl}
-                alt={heroBook.title}
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-              />
+            <div className="book-spine relative w-22 h-34 flex-shrink-0 rounded-xl overflow-hidden book-shadow border border-stone-800/40 bg-stone-900 flex items-center justify-center">
+              {heroBook.coverUrl ? (
+                <img
+                  src={heroBook.coverUrl}
+                  alt={heroBook.title}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                />
+              ) : (
+                <BookOpen size={22} style={{ color: 'var(--text-muted)' }} />
+              )}
             </div>
 
             <div className="flex-1 min-w-0 space-y-1.5">
@@ -106,7 +115,7 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
                   color: 'var(--text-primary)',
                   fontFamily: 'var(--font-serif)',
                 }}
-                className="text-base font-medium leading-snug line-clamp-2 group-hover:text-[var(--accent)] transition-colors"
+                className="text-base font-medium leading-snug line-clamp-2 break-words [overflow-wrap:anywhere] group-hover:text-[var(--accent)] transition-colors"
               >
                 {heroBook.title}
               </h3>
@@ -118,10 +127,10 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
               <div className="space-y-1 pt-1">
                 <div className="flex items-center justify-between text-[10px]">
                   <span style={{ color: 'var(--text-muted)' }}>
-                    Pág. {heroBook.currentPage} de {heroBook.totalPages}
+                    Pág. {heroBook.currentPage} de {Math.max(1, heroBook.totalPages || 1)}
                   </span>
                   <span style={{ color: 'var(--accent)' }} className="font-medium">
-                    {Math.round((heroBook.currentPage / heroBook.totalPages) * 100)}%
+                    {safeProgressPercent(heroBook.currentPage, heroBook.totalPages)}%
                   </span>
                 </div>
                 <div
@@ -130,9 +139,7 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
                 >
                   <div
                     style={{
-                      width: `${Math.round(
-                        (heroBook.currentPage / heroBook.totalPages) * 100
-                      )}%`,
+                      width: `${safeProgressPercent(heroBook.currentPage, heroBook.totalPages)}%`,
                       backgroundColor: 'var(--accent)',
                     }}
                     className="h-full rounded-full transition-all duration-300"
@@ -142,6 +149,7 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
 
               {/* Resume Button */}
               <button
+                type="button"
                 style={{
                   backgroundColor: 'var(--accent)',
                   color: 'var(--accent-text)',
@@ -156,65 +164,73 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
         </div>
       )}
 
-      {/* List of other ongoing books */}
-      <div className="space-y-2 pt-2">
-        <h3 style={{ color: 'var(--text-muted)' }} className="text-xs font-medium tracking-wide uppercase">
-          Otras lecturas
-        </h3>
-        <div className="space-y-2">
-          {inProgressBooks.slice(1).map((book) => {
-            const percent = Math.round((book.currentPage / book.totalPages) * 100);
-            return (
-              <div
-                key={book.id}
-                onClick={() => onSelect(book)}
-                style={{
-                  backgroundColor: 'var(--bg-card)',
-                  borderColor: 'var(--border-subtle)',
-                }}
-                className="flex items-center justify-between p-2.5 border rounded-xl cursor-pointer transition active:scale-[0.99] shadow-sm hover:border-[var(--border-card)]"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="book-spine relative w-12 h-16 rounded-lg overflow-hidden flex-shrink-0 book-shadow">
-                    <img
-                      src={book.coverUrl}
-                      alt={book.title}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <h4
-                      style={{
-                        color: 'var(--text-primary)',
-                        fontFamily: 'var(--font-serif)',
-                      }}
-                      className="text-xs font-medium truncate"
-                    >
-                      {book.title}
-                    </h4>
-                    <p style={{ color: 'var(--text-secondary)' }} className="text-[11px] truncate">
-                      {book.author}
-                    </p>
-                    <p style={{ color: 'var(--accent)' }} className="text-[10px] font-medium mt-0.5">
-                      Pág. {book.currentPage} de {book.totalPages} ({percent}%)
-                    </p>
-                  </div>
-                </div>
-
-                <button
+      {/* List of other ongoing books (only render when there is at least 1 other in-progress book) */}
+      {inProgressBooks.length > 1 && (
+        <div className="space-y-2 pt-2">
+          <h3 style={{ color: 'var(--text-muted)' }} className="text-xs font-medium tracking-wide uppercase">
+            Otras lecturas
+          </h3>
+          <div className="space-y-2">
+            {inProgressBooks.slice(1).map((book) => {
+              const percent = safeProgressPercent(book.currentPage, book.totalPages);
+              return (
+                <div
+                  key={book.id}
+                  onClick={() => onSelect(book)}
                   style={{
-                    backgroundColor: 'var(--bg-elevated)',
-                    color: 'var(--accent)',
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-subtle)',
                   }}
-                  className="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 ml-2"
+                  className="flex items-center justify-between p-2.5 border rounded-xl cursor-pointer transition active:scale-[0.99] shadow-sm hover:border-[var(--border-card)]"
                 >
-                  <Play size={12} className="fill-current ml-0.5" />
-                </button>
-              </div>
-            );
-          })}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="book-spine relative w-12 h-16 rounded-lg overflow-hidden flex-shrink-0 book-shadow bg-stone-900 flex items-center justify-center">
+                      {book.coverUrl ? (
+                        <img
+                          src={book.coverUrl}
+                          alt={book.title}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <BookOpen size={16} style={{ color: 'var(--text-muted)' }} />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <h4
+                        style={{
+                          color: 'var(--text-primary)',
+                          fontFamily: 'var(--font-serif)',
+                        }}
+                        className="text-xs font-medium truncate"
+                      >
+                        {book.title}
+                      </h4>
+                      <p style={{ color: 'var(--text-secondary)' }} className="text-[11px] truncate">
+                        {book.author}
+                      </p>
+                      <p style={{ color: 'var(--accent)' }} className="text-[10px] font-medium mt-0.5">
+                        Pág. {book.currentPage} de {Math.max(1, book.totalPages || 1)} ({percent}%)
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-label={`Continuar ${book.title}`}
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      color: 'var(--accent)',
+                    }}
+                    className="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 ml-2"
+                  >
+                    <Play size={12} className="fill-current ml-0.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

@@ -52,23 +52,24 @@ export async function processLocalFile(file: File): Promise<StoredBook> {
 
   // 1. EPUB Document (must be checked BEFORE generic ZIP/CBZ since EPUB is a ZIP container)
   if (extension === 'epub') {
-    try {
-      return await processEpubDocument(file, cleanTitle, fileSize, now);
-    } catch (epubErr) {
-      console.warn('EPUB processing failed, falling back to text/archive:', epubErr);
-    }
+    return await processEpubDocument(file, cleanTitle, fileSize, now);
   }
 
   // 2. PDF Document (by magic bytes or extension)
   if (isPdfMagic || extension === 'pdf') {
     try {
       return await processPdfDocument(file, cleanTitle, fileSize, now);
-    } catch (pdfErr) {
-      console.warn('PDF processing failed, checking archive fallback:', pdfErr);
+    } catch {
+      if (isZipMagic) {
+        return await processComicArchive(file, cleanTitle, fileSize, now);
+      }
+      throw new Error(
+        `El archivo PDF "${file.name}" está dañado o no es un PDF válido.`
+      );
     }
   }
 
-  // 2. Comic / Manga Archive (CBZ / ZIP / CBR or zip magic bytes)
+  // 3. Comic / Manga Archive (CBZ / ZIP / CBR or zip magic bytes)
   if (isZipMagic || extension === 'cbz' || extension === 'zip' || extension === 'cbr') {
     try {
       return await processComicArchive(file, cleanTitle, fileSize, now);
@@ -77,44 +78,36 @@ export async function processLocalFile(file: File): Promise<StoredBook> {
       try {
         return await processPdfDocument(file, cleanTitle, fileSize, now);
       } catch {
-        // continue to text/image
+        throw new Error(
+          `No se pudo abrir el archivo comprimido "${file.name}". Verifica que sea un CBZ/ZIP válido con imágenes.`
+        );
       }
     }
   }
 
-  // 3. Text / Markdown
+  // 4. Text / Markdown
   if (extension === 'txt' || extension === 'md') {
     return await processTextDocument(file, cleanTitle, fileSize, now);
   }
 
-  // 4. Direct single image
+  // 5. Direct single image
   if (['jpg', 'jpeg', 'png', 'webp', 'avif'].includes(extension)) {
     return await processSingleImage(file, cleanTitle, fileSize, now);
   }
 
-  // Fallback for generic files
-  return {
-    id: `file-${now}-${Math.random().toString(36).substring(2, 7)}`,
-    title: cleanTitle,
-    author: 'Archivo Local',
-    format: 'pdf',
-    readingMode: 'ltr',
-    coverUrl: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=600&auto=format&fit=crop&q=80',
-    totalPages: 1,
-    currentPage: 1,
-    category: 'Documentos',
-    isFavorite: false,
-    fileSize,
-    lastReadDate: 'Recién añadido',
-    fileData: file,
-    addedAt: now,
-  };
+  throw new Error(
+    `Formato no compatible ("${extension || 'desconocido'}"). Usa PDF, EPUB, CBZ, ZIP, TXT o imágenes.`
+  );
 }
 
-const DEFAULT_COMIC_COVER =
-  'https://images.unsplash.com/photo-1607604276583-eef5d076aa5f?w=600&auto=format&fit=crop&q=80';
-const DEFAULT_BOOK_COVER =
-  'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=600&auto=format&fit=crop&q=80';
+function buildOfflineCoverDataUrl(accent: string, badge: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="460" viewBox="0 0 320 460"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#24221f"/><stop offset="100%" stop-color="#141311"/></linearGradient></defs><rect width="320" height="460" fill="url(#bg)"/><rect x="18" y="18" width="284" height="424" rx="18" fill="none" stroke="${accent}" stroke-opacity="0.35" stroke-width="2"/><rect x="44" y="150" width="232" height="2" fill="${accent}" fill-opacity="0.3"/><text x="160" y="218" text-anchor="middle" font-family="Georgia,serif" font-size="26" fill="#f5f0e6" opacity="0.9">Lumina</text><rect x="112" y="246" width="96" height="28" rx="14" fill="${accent}" fill-opacity="0.18" stroke="${accent}" stroke-opacity="0.5"/><text x="160" y="265" text-anchor="middle" font-family="system-ui,sans-serif" font-size="13" font-weight="700" fill="${accent}">${badge}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+export const DEFAULT_COMIC_COVER = buildOfflineCoverDataUrl('#cfa070', 'CÓMIC');
+export const DEFAULT_BOOK_COVER = buildOfflineCoverDataUrl('#cfa070', 'LIBRO');
+const DEFAULT_PDF_COVER = buildOfflineCoverDataUrl('#e0a86e', 'PDF');
 
 /**
  * Converts an image Blob into a compact, persistent JPEG Data URL for IndexedDB covers
@@ -203,7 +196,11 @@ async function processComicArchive(
   // Sort natural (page 1, 2, ..., 10, 11)
   imageFileNames.sort(naturalSort);
 
-  const totalPages = imageFileNames.length || 1;
+  if (imageFileNames.length === 0) {
+    throw new Error(`El archivo "${file.name}" no contiene imágenes válidas.`);
+  }
+
+  const totalPages = imageFileNames.length;
   let coverUrl = DEFAULT_COMIC_COVER;
 
   if (imageFileNames.length > 0) {
@@ -254,9 +251,24 @@ async function processPdfDocument(
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument(getPdfDocumentOptions(arrayBuffer));
   const pdf = await loadingTask.promise;
-  const totalPages = pdf.numPages;
+  const totalPages = Math.max(1, pdf.numPages);
 
-  let coverUrl = 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=600&auto=format&fit=crop&q=80';
+  let detectedTitle = title;
+  let detectedAuthor = 'Documento PDF';
+  try {
+    const meta = await pdf.getMetadata();
+    const info = (meta?.info || {}) as Record<string, unknown>;
+    if (typeof info.Title === 'string' && info.Title.trim().length > 1) {
+      detectedTitle = info.Title.trim();
+    }
+    if (typeof info.Author === 'string' && info.Author.trim().length > 1) {
+      detectedAuthor = info.Author.trim();
+    }
+  } catch {
+    // Metadata is optional
+  }
+
+  let coverUrl = DEFAULT_PDF_COVER;
   const canvas = document.createElement('canvas');
 
   try {
@@ -296,8 +308,8 @@ async function processPdfDocument(
 
   return {
     id: `pdf-${addedAt}-${Math.random().toString(36).substring(2, 7)}`,
-    title,
-    author: 'Documento PDF',
+    title: detectedTitle,
+    author: detectedAuthor,
     format: 'pdf',
     readingMode: 'ltr',
     coverUrl,
@@ -537,19 +549,43 @@ async function processTextDocument(
   addedAt: number
 ): Promise<StoredBook> {
   const text = await file.text();
-  const paragraphs = text.split('\n\n').filter((p) => p.trim().length > 0);
+  const rawParagraphs = text
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split(/\n\s*\n+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
 
-  // Group ~4 paragraphs per page
+  // Split single-newline files if no double-newline paragraph breaks exist
+  const paragraphs =
+    rawParagraphs.length <= 1 && text.length > 1600
+      ? text
+          .replace(/\r\n/g, '\n')
+          .split('\n')
+          .map((p) => p.trim())
+          .filter((p) => p.length > 0)
+      : rawParagraphs;
+
   const pages: string[] = [];
   let buffer: string[] = [];
+  let charCount = 0;
 
-  for (let i = 0; i < paragraphs.length; i++) {
-    buffer.push(paragraphs[i]);
-    if (buffer.length >= 4 || i === paragraphs.length - 1) {
+  const flush = () => {
+    if (buffer.length > 0) {
       pages.push(buffer.join('\n\n'));
       buffer = [];
+      charCount = 0;
+    }
+  };
+
+  for (const para of paragraphs) {
+    buffer.push(para);
+    charCount += para.length;
+    if (charCount >= 1400 || buffer.length >= 6) {
+      flush();
     }
   }
+  flush();
 
   const totalPages = Math.max(1, pages.length);
 
@@ -559,14 +595,14 @@ async function processTextDocument(
     author: 'Texto Local',
     format: 'epub',
     readingMode: 'ltr',
-    coverUrl: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=600&auto=format&fit=crop&q=80',
+    coverUrl: DEFAULT_BOOK_COVER,
     totalPages,
     currentPage: 1,
     category: 'Lectura de Texto',
     isFavorite: false,
     fileSize,
     lastReadDate: 'Recién añadido',
-    textContent: pages,
+    textContent: pages.length > 0 ? pages : ['Documento de texto vacío.'],
     fileData: file,
     addedAt,
   };

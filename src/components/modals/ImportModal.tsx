@@ -17,10 +17,12 @@ import {
   FileText,
   Smartphone,
   FileCheck,
+  AlertCircle,
 } from 'lucide-react';
 import type { Book, BookFormat, ReadingMode } from '../../types/reader';
-import { processLocalFile } from '../../services/fileProcessor';
+import { DEFAULT_BOOK_COVER, processLocalFile } from '../../services/fileProcessor';
 import type { StoredBook } from '../../db/readerDb';
+import { pushNavigationEntry, registerBackHandler } from '../../services/backButtonManager';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -99,6 +101,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const [coverUrl, setCoverUrl] = useState<string>('');
   const [fileName, setFileName] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
   const [processedBook, setProcessedBook] = useState<StoredBook | null>(null);
   const [isFormatMenuOpen, setIsFormatMenuOpen] = useState(false);
 
@@ -115,6 +118,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setCoverUrl('');
     setFileName('');
     setIsProcessing(false);
+    setImportError(null);
     setProcessedBook(null);
     setIsFormatMenuOpen(false);
     if (fileInputRef.current) {
@@ -122,18 +126,21 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     }
   };
 
-  // Block background scroll when modal is open and reset when closed
+  // Block background scroll and close dropdown/modal on mobile Back
   useEffect(() => {
-    if (isOpen) {
-      const originalOverflow = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-      return () => {
-        document.body.style.overflow = originalOverflow;
-      };
-    } else {
-      resetForm();
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    pushNavigationEntry();
+    const unregister = registerBackHandler(() => {
+      onClose();
+      return true;
+    });
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      unregister();
+    };
+  }, [isOpen, onClose]);
 
   // Close format dropdown when clicking outside
   useEffect(() => {
@@ -176,6 +183,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
     // Reset previous selection completely so only ONE file is handled at a time
     setProcessedBook(null);
+    setImportError(null);
     setCoverUrl('');
     setTitle('');
     setAuthor('');
@@ -188,12 +196,30 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       const result = await processLocalFile(file);
       setProcessedBook(result);
       setTitle(result.title);
+      setAuthor(
+        result.author &&
+          result.author !== 'Autor Desconocido' &&
+          result.author !== 'Documento PDF' &&
+          result.author !== 'Texto Local' &&
+          result.author !== 'Cómic Local'
+          ? result.author
+          : ''
+      );
       setFormat(result.format);
       setReadingMode(result.readingMode);
       setTotalPages(result.totalPages);
       setCoverUrl(result.coverUrl);
     } catch (err) {
       console.error('Error processing local file:', err);
+      setFileName('');
+      setImportError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo leer este archivo. Verifica que no esté dañado.'
+      );
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
     } finally {
       setIsProcessing(false);
     }
@@ -201,20 +227,17 @@ export const ImportModal: React.FC<ImportModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || isProcessing) return;
+    if (!processedBook || !title.trim() || isProcessing) return;
 
     const newBook: Book = {
-      ...(processedBook || {}),
-      id: processedBook?.id || `local-${Date.now()}`,
+      ...processedBook,
+      id: processedBook.id || `local-${Date.now()}`,
       title: title.trim(),
-      author: author.trim() || 'Autor Desconocido',
+      author: author.trim() || processedBook.author || 'Autor Desconocido',
       format,
       readingMode,
-      coverUrl:
-        coverUrl ||
-        processedBook?.coverUrl ||
-        'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=600&auto=format&fit=crop&q=80',
-      totalPages: processedBook?.totalPages || totalPages || 1,
+      coverUrl: coverUrl || processedBook.coverUrl || DEFAULT_BOOK_COVER,
+      totalPages: Math.max(1, processedBook.totalPages || totalPages || 1),
       currentPage: 1,
       category:
         format === 'manga'
@@ -228,10 +251,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           : 'Novela / Texto',
       isFavorite: false,
       lastReadDate: 'Recién añadido',
-      fileSize: processedBook?.fileSize || 'Local',
-      description: processedBook?.description || `Archivo procesado localmente en tu teléfono.`,
-      pages: processedBook?.pages || [],
-      textContent: processedBook?.textContent || [],
+      fileSize: processedBook.fileSize || 'Local',
+      description: processedBook.description || `Archivo procesado localmente en tu teléfono.`,
+      pages: processedBook.pages || [],
+      textContent: processedBook.textContent || [],
     };
 
     onAddBook(newBook);
@@ -336,16 +359,40 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           )}
         </label>
 
+        {/* File Processing Error Banner */}
+        {importError && !isProcessing && (
+          <div
+            style={{
+              backgroundColor: 'rgba(239, 68, 68, 0.1)',
+              borderColor: 'rgba(239, 68, 68, 0.35)',
+              color: 'var(--text-primary)',
+            }}
+            className="flex items-start gap-2.5 p-3 rounded-2xl border text-[11px]"
+          >
+            <AlertCircle size={16} className="text-red-400 flex-shrink-0 mt-0.5" />
+            <p className="leading-relaxed">{importError}</p>
+          </div>
+        )}
+
         {/* Extracted Cover Preview Thumbnail */}
         {coverUrl && !isProcessing && (
-          <div className="flex items-center gap-3 p-2.5 rounded-2xl bg-black/20 border border-white/5">
+          <div
+            style={{
+              backgroundColor: 'var(--bg-input)',
+              borderColor: 'var(--border-subtle)',
+            }}
+            className="flex items-center gap-3 p-2.5 rounded-2xl border"
+          >
             <img
               src={coverUrl}
               alt="Portada detectada"
               className="w-12 h-16 rounded-xl object-cover shadow-md flex-shrink-0"
             />
             <div className="text-[11px] min-w-0">
-              <p className="font-bold text-white flex items-center gap-1">
+              <p
+                style={{ color: 'var(--text-primary)' }}
+                className="font-bold flex items-center gap-1"
+              >
                 <Sparkles size={12} className="text-[var(--accent)]" />
                 Portada extraída con éxito
               </p>
@@ -621,12 +668,12 @@ export const ImportModal: React.FC<ImportModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isProcessing}
+              disabled={isProcessing || !processedBook || !title.trim()}
               style={{
                 backgroundColor: 'var(--accent)',
                 color: 'var(--accent-text)',
               }}
-              className="flex-1 py-2.5 rounded-xl font-bold transition shadow-md active:scale-95 disabled:opacity-50"
+              className="flex-1 py-2.5 rounded-xl font-bold transition shadow-md active:scale-95 disabled:opacity-40"
             >
               Guardar en Teléfono
             </button>
