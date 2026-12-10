@@ -640,7 +640,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
       style={{
         paddingTop: 'max(2rem, calc(env(safe-area-inset-top, 0px) + 0.75rem))',
       }}
-      className="pb-28 px-4 max-w-2xl mx-auto space-y-4 animate-fade-in text-xs transition-colors duration-200"
+      className="w-full min-w-0 max-w-2xl mx-auto pb-28 px-4 space-y-4 overflow-x-clip animate-fade-in text-xs transition-colors duration-200"
     >
       {/* Floating Toast */}
       {toast && (
@@ -759,14 +759,14 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
       {/* Saved API Sources Strip */}
       {savedSources.length > 0 && (
-        <div className="space-y-1.5">
+        <div className="w-full min-w-0 space-y-1.5">
           <span
             style={{ color: 'var(--text-muted)' }}
             className="text-[10px] font-semibold uppercase tracking-wider"
           >
             Fuentes guardadas
           </span>
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="w-full max-w-full flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
             {savedSources.map((src) => {
               const isSelected = connectedUrl === src.url;
               return (
@@ -807,14 +807,14 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
       {/* Search & Format Filter Bar (visible once connected) */}
       {connectedUrl && (
-        <div className="space-y-2.5 pt-1">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
+        <div className="w-full min-w-0 space-y-2.5 pt-1">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0 flex-1">
               <p
                 style={{ color: 'var(--text-primary)' }}
-                className="text-xs font-bold truncate flex items-center gap-1.5"
+                className="text-xs font-bold flex items-center gap-1.5 min-w-0"
               >
-                <span>{sourceTitle}</span>
+                <span className="truncate">{sourceTitle}</span>
                 {detectedKind && (
                   <span
                     style={{
@@ -822,7 +822,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       color: 'var(--accent)',
                       borderColor: 'var(--border-subtle)',
                     }}
-                    className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border"
+                    className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border flex-shrink-0"
                   >
                     {detectedKind}
                   </span>
@@ -844,15 +844,15 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
-              className="w-8 h-8 rounded-xl border flex items-center justify-center transition active:scale-90 disabled:opacity-40"
+              className="w-8 h-8 rounded-xl border flex items-center justify-center flex-shrink-0 transition active:scale-90 disabled:opacity-40"
               title="Recargar catálogo"
             >
               <RefreshCw size={13} className={isLoading ? 'animate-spin' : ''} />
             </button>
           </div>
 
-          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-            <div className="relative flex-1">
+          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 min-w-0">
+            <div className="relative flex-1 min-w-0">
               <Search
                 size={14}
                 style={{ color: 'var(--text-muted)' }}
@@ -896,7 +896,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
-              className="px-3 py-2 border rounded-xl font-semibold text-xs transition active:scale-95"
+              className="px-3 py-2 border rounded-xl font-semibold text-xs flex-shrink-0 transition active:scale-95"
             >
               Buscar
             </button>
@@ -1042,7 +1042,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
       {/* Catalog List */}
       {!isLoading && visibleItems.length > 0 && (
-        <div className="space-y-2.5">
+        <div className="w-full min-w-0 space-y-2.5">
           {visibleItems.map((item) => {
             const importState = importStates[item.id] || { status: 'idle' };
             const existingMatch = existingByTitle.get(item.title.trim().toLowerCase());
@@ -1056,7 +1056,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   backgroundColor: 'var(--bg-card)',
                   borderColor: 'var(--border-subtle)',
                 }}
-                className="border rounded-2xl p-3 flex gap-3 shadow-sm transition hover:border-[var(--border-card)]"
+                className="w-full min-w-0 max-w-full overflow-hidden border rounded-2xl p-3 flex gap-3 shadow-sm transition hover:border-[var(--border-card)]"
               >
                 {/* Cover Thumbnail */}
                 <div
@@ -1070,36 +1070,36 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 </div>
 
                 {/* Metadata + Actions */}
-                <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
-                  <div className="space-y-0.5">
+                <div className="flex-1 min-w-0 overflow-hidden flex flex-col justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
                     <h3
                       style={{
                         color: 'var(--text-primary)',
                         fontFamily: 'var(--font-serif)',
                       }}
-                      className="text-sm font-medium leading-snug line-clamp-2"
+                      className="text-sm font-medium leading-snug line-clamp-2 break-words [overflow-wrap:anywhere]"
                     >
                       {item.title}
                     </h3>
                     <p
                       style={{ color: 'var(--text-secondary)' }}
-                      className="text-[11px] truncate"
+                      className="text-[11px] truncate block max-w-full"
                     >
                       {item.author}
                     </p>
                     {item.description && (
                       <p
                         style={{ color: 'var(--text-muted)' }}
-                        className="text-[10px] line-clamp-2 leading-relaxed pt-0.5"
+                        className="text-[10px] line-clamp-2 leading-relaxed pt-0.5 break-words [overflow-wrap:anywhere]"
                       >
                         {item.description}
                       </p>
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
                     {/* Format selector pills if multiple formats available */}
-                    <div className="flex items-center gap-1 flex-wrap">
+                    <div className="flex items-center gap-1 flex-wrap min-w-0 max-w-full">
                       {item.downloads.slice(0, 3).map((opt, idx) => {
                         const isPicked = idx === selectedIdx;
                         return (
@@ -1265,7 +1265,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
-              className="w-full max-w-md border-t sm:border rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl animate-modal-pop max-h-[85vh] flex flex-col space-y-3"
+              className="w-full max-w-md min-w-0 overflow-hidden border-t sm:border rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl animate-modal-pop max-h-[85vh] flex flex-col space-y-3"
             >
               {/* Modal Header */}
               <div
@@ -1290,7 +1290,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   <div className="min-w-0">
                     <h3
                       style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-serif)' }}
-                      className="text-sm font-semibold leading-snug line-clamp-2"
+                      className="text-sm font-semibold leading-snug line-clamp-2 break-words [overflow-wrap:anywhere]"
                     >
                       {activeManga.title}
                     </h3>
@@ -1401,7 +1401,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         backgroundColor: 'var(--bg-input)',
                         borderColor: 'var(--border-subtle)',
                       }}
-                      className="p-2.5 rounded-2xl border flex items-center justify-between gap-2.5"
+                      className="w-full min-w-0 overflow-hidden p-2.5 rounded-2xl border flex items-center justify-between gap-2.5"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">

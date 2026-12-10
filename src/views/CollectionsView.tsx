@@ -223,7 +223,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
       style={{
         paddingTop: 'max(2rem, calc(env(safe-area-inset-top, 0px) + 0.75rem))',
       }}
-      className="pb-28 px-4 max-w-2xl mx-auto space-y-4 animate-fade-in text-xs transition-colors duration-200"
+      className="w-full min-w-0 pb-28 px-4 max-w-2xl mx-auto space-y-4 animate-fade-in text-xs transition-colors duration-200"
     >
       {/* ============================================================== */}
       {/* CASE A: DETALLE DE UNA COLECCIÓN (FAVORITOS O PERSONALIZADA)  */}

@@ -397,7 +397,7 @@ export function App() {
           backgroundColor: 'var(--bg-primary)',
           color: 'var(--text-primary)',
         }}
-        className="min-h-full flex flex-col transition-colors duration-200"
+        className="w-full min-w-0 min-h-full flex flex-col overflow-x-clip transition-colors duration-200"
       >
         {/* Render Tab Content */}
         {activeTab === 'library' && (
