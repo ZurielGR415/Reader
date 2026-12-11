@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Search,
   X,
@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { SortOption } from '../../types/reader';
 import { SortModal } from '../modals/SortModal';
+import { registerBackHandler } from '../../services/backButtonManager';
 
 interface TopBarProps {
   searchQuery: string;
@@ -48,6 +49,34 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const [showSortMenu, setShowSortMenu] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(Boolean(searchQuery));
+  const prevSearchQueryRef = useRef(searchQuery);
+  const internalClearRef = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync closing the expanded search bar when searchQuery is cleared externally (e.g. Back button or Reset Filters)
+  useEffect(() => {
+    if (prevSearchQueryRef.current && !searchQuery) {
+      if (internalClearRef.current) {
+        internalClearRef.current = false;
+      } else {
+        setIsSearchOpen(false);
+      }
+    }
+    prevSearchQueryRef.current = searchQuery;
+  }, [searchQuery]);
+
+  // Close expanded search bar on Android Back even when query is empty
+  useEffect(() => {
+    if (!isSearchOpen) return;
+    const unregister = registerBackHandler(() => {
+      onSearchChange('');
+      setIsSearchOpen(false);
+      return true;
+    });
+    return () => unregister();
+  }, [isSearchOpen, onSearchChange]);
+
+  const handleCloseSortMenu = useCallback(() => setShowSortMenu(false), []);
 
   const filterOptions = [
     { id: 'all', label: 'Todos' },
@@ -73,15 +102,16 @@ export const TopBar: React.FC<TopBarProps> = ({
     >
       {/* Top row: Masthead or Expanded Search Bar */}
       {isSearching ? (
-        <div className="flex items-center gap-2 animate-fade-in h-8">
-          <div className="relative flex-1">
+        <div className="flex items-center gap-2 animate-fade-in h-10">
+          <div className="relative flex-1 min-w-0">
             <div
               style={{ color: 'var(--text-muted)' }}
-              className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none"
+              className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none"
             >
-              <Search size={14} />
+              <Search size={15} />
             </div>
             <input
+              ref={searchInputRef}
               type="text"
               autoFocus
               value={searchQuery}
@@ -92,54 +122,62 @@ export const TopBar: React.FC<TopBarProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
-              className="w-full pl-8 pr-7 py-1.5 border rounded-lg text-xs placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] transition"
+              className="w-full h-10 pl-9 pr-10 border rounded-xl text-xs placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] transition"
             />
             {searchQuery && (
               <button
-                onClick={() => onSearchChange('')}
+                type="button"
+                onClick={() => {
+                  internalClearRef.current = true;
+                  onSearchChange('');
+                  searchInputRef.current?.focus();
+                }}
+                aria-label="Limpiar búsqueda"
                 style={{ color: 'var(--text-muted)' }}
-                className="absolute inset-y-0 right-0 pr-2.5 flex items-center hover:opacity-100"
+                className="absolute inset-y-0 right-0 w-10 flex items-center justify-center hover:opacity-100"
               >
-                <X size={13} />
+                <X size={15} />
               </button>
             )}
           </div>
           <button
+            type="button"
             onClick={() => {
               onSearchChange('');
               setIsSearchOpen(false);
             }}
             style={{ color: 'var(--text-secondary)' }}
-            className="text-xs font-medium px-2 py-1 hover:text-[var(--text-primary)] transition active:scale-95 flex-shrink-0"
+            className="h-10 text-xs font-medium px-2.5 hover:text-[var(--text-primary)] transition active:scale-95 flex-shrink-0"
           >
             Cancelar
           </button>
         </div>
       ) : (
-        <div className="flex items-center justify-between h-8">
+        <div className="flex items-center justify-between gap-2 min-h-10">
           {/* Brand & Collection Count */}
-          <div className="flex items-baseline gap-2">
+          <div className="flex flex-col min-w-0 leading-none">
             <h1
               style={{
                 color: 'var(--text-primary)',
                 fontFamily: 'var(--font-serif)',
               }}
-              className="text-xl font-medium tracking-tight"
+              className="text-xl font-medium tracking-tight leading-tight truncate"
             >
               Lumina
             </h1>
             <span
               style={{ color: 'var(--text-muted)' }}
-              className="text-[11px] font-mono tracking-tight"
+              className="text-[10px] font-mono tracking-tight mt-0.5 truncate"
             >
               {totalBooks} {totalBooks === 1 ? 'título' : 'títulos'}
             </span>
           </div>
 
-          {/* Action Icons */}
-          <div className="flex items-center gap-1.5">
+          {/* Action Icons (≥40px touch targets) */}
+          <div className="flex items-center gap-1.5 flex-shrink-0">
             {/* Search Toggle */}
             <button
+              type="button"
               onClick={() => setIsSearchOpen(true)}
               aria-label="Buscar en la biblioteca"
               title="Buscar"
@@ -148,28 +186,36 @@ export const TopBar: React.FC<TopBarProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
-              className="w-8 h-8 rounded-lg border flex items-center justify-center transition active:scale-95 shadow-sm hover:text-[var(--text-primary)]"
+              className="w-10 h-10 rounded-xl border flex items-center justify-center transition active:scale-95 shadow-sm hover:text-[var(--text-primary)]"
             >
-              <Search size={14} />
+              <Search size={16} />
             </button>
 
             {/* Sort Button */}
             <button
+              type="button"
               onClick={() => setShowSortMenu(true)}
-              aria-label="Ordenar biblioteca"
+              aria-label={`Ordenar biblioteca (${currentSortLabel})`}
               title={`Ordenar por: ${currentSortLabel}`}
               style={{
                 backgroundColor: 'var(--bg-input)',
-                borderColor: 'var(--border-subtle)',
-                color: 'var(--text-secondary)',
+                borderColor: sortBy !== 'recent' ? 'var(--accent)' : 'var(--border-subtle)',
+                color: sortBy !== 'recent' ? 'var(--accent)' : 'var(--text-secondary)',
               }}
-              className="w-8 h-8 rounded-lg border flex items-center justify-center transition active:scale-95 shadow-sm hover:text-[var(--text-primary)]"
+              className="relative w-10 h-10 rounded-xl border flex items-center justify-center transition active:scale-95 shadow-sm hover:text-[var(--text-primary)]"
             >
-              <ArrowUpDown size={14} />
+              <ArrowUpDown size={16} />
+              {sortBy !== 'recent' && (
+                <span
+                  style={{ backgroundColor: 'var(--accent)' }}
+                  className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+                />
+              )}
             </button>
 
             {/* Toggle Grid/List */}
             <button
+              type="button"
               onClick={onViewModeToggle}
               aria-label="Alternar vista cuadrícula o lista"
               title={viewMode === 'grid' ? 'Ver como lista' : 'Ver como cuadrícula'}
@@ -178,21 +224,22 @@ export const TopBar: React.FC<TopBarProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
-              className="w-8 h-8 rounded-lg border flex items-center justify-center transition active:scale-95 shadow-sm hover:text-[var(--text-primary)]"
+              className="w-10 h-10 rounded-xl border flex items-center justify-center transition active:scale-95 shadow-sm hover:text-[var(--text-primary)]"
             >
-              {viewMode === 'grid' ? <List size={14} /> : <LayoutGrid size={14} />}
+              {viewMode === 'grid' ? <List size={16} /> : <LayoutGrid size={16} />}
             </button>
 
             {/* Add Book Button */}
             <button
+              type="button"
               onClick={onOpenImport}
               style={{
                 backgroundColor: 'var(--accent)',
                 color: 'var(--accent-text)',
               }}
-              className="h-8 px-2.5 rounded-lg flex items-center gap-1 font-semibold text-xs shadow-sm transition active:scale-95 ml-0.5"
+              className="h-10 px-3 rounded-xl flex items-center gap-1 font-semibold text-xs shadow-sm transition active:scale-95"
             >
-              <Plus size={14} className="stroke-[2.2]" />
+              <Plus size={15} className="stroke-[2.2]" />
               <span>Añadir</span>
             </button>
           </div>
@@ -238,7 +285,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* SORT WINDOW / MODAL */}
       <SortModal
         isOpen={showSortMenu}
-        onClose={() => setShowSortMenu(false)}
+        onClose={handleCloseSortMenu}
         sortBy={sortBy}
         onSortChange={onSortChange}
       />

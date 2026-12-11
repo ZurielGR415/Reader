@@ -160,17 +160,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  // EXECUTE RESTORE (preserves local binary fileData in merge mode & strips corrupted `{}` payloads)
+  // EXECUTE RESTORE (preserves local binary fileData in both merge and replace modes)
   const handleExecuteRestore = async () => {
     if (!pendingBackup) return;
     setIsRestoring(true);
 
     try {
+      // Always snapshot existing books first so local binary fileData is never wiped on restore
       const existingBooksMap = new Map<string, StoredBook>();
+      const existingBooks = await db.books.toArray();
+      for (const b of existingBooks) {
+        existingBooksMap.set(b.id, b);
+      }
+
+      const existingBookmarkKeys = new Set<string>();
       if (restoreMode === 'merge') {
-        const existing = await db.books.toArray();
-        for (const b of existing) {
-          existingBooksMap.set(b.id, b);
+        const existingBookmarks = await db.bookmarks.toArray();
+        for (const bm of existingBookmarks) {
+          existingBookmarkKeys.add(`${bm.bookId}:${bm.page}`);
         }
       } else {
         await db.books.clear();
@@ -201,9 +208,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         await db.collections.bulkPut(pendingBackup.collections);
       }
 
-      // Restore Bookmarks
+      // Restore Bookmarks (deduplicate by bookId:page and omit ++id in merge mode to avoid collisions)
       if (pendingBackup.bookmarks && pendingBackup.bookmarks.length > 0) {
-        await db.bookmarks.bulkPut(pendingBackup.bookmarks);
+        if (restoreMode === 'merge') {
+          const bookmarksToAdd = [];
+          for (const rawBm of pendingBackup.bookmarks) {
+            if (
+              !rawBm ||
+              typeof rawBm.bookId !== 'string' ||
+              typeof rawBm.page !== 'number'
+            ) {
+              continue;
+            }
+            const key = `${rawBm.bookId}:${rawBm.page}`;
+            if (existingBookmarkKeys.has(key)) continue;
+            existingBookmarkKeys.add(key);
+            const bmCopy = { ...rawBm };
+            delete bmCopy.id;
+            bookmarksToAdd.push(bmCopy);
+          }
+          if (bookmarksToAdd.length > 0) {
+            await db.bookmarks.bulkAdd(bookmarksToAdd);
+          }
+        } else {
+          await db.bookmarks.bulkPut(pendingBackup.bookmarks);
+        }
       }
 
       // Restore saved Explore API sources
@@ -387,8 +416,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Left-handed mode */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
               <p style={{ color: 'var(--text-primary)' }} className="font-semibold text-xs">
                 Modo para Zurdos
               </p>
@@ -397,6 +426,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             </div>
             <button
+              type="button"
+              role="switch"
+              aria-checked={settings.invertTapZones}
               onClick={() =>
                 onUpdateSettings({ invertTapZones: !settings.invertTapZones })
               }
@@ -437,9 +469,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Keep screen awake */}
         <div
           style={{ borderColor: 'var(--border-subtle)' }}
-          className="flex items-center justify-between border-t pt-3"
+          className="flex items-center justify-between gap-3 border-t pt-3"
         >
-          <div>
+          <div className="min-w-0">
             <p style={{ color: 'var(--text-primary)' }} className="font-semibold">
               Mantener Pantalla Activa
             </p>
@@ -448,17 +480,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </p>
           </div>
           <button
+            type="button"
+            role="switch"
+            aria-checked={settings.keepScreenAwake}
+            aria-label="Alternar mantener pantalla activa"
             onClick={() =>
               onUpdateSettings({ keepScreenAwake: !settings.keepScreenAwake })
             }
             style={{
               backgroundColor: settings.keepScreenAwake ? 'var(--accent)' : 'var(--bg-elevated)',
+              borderColor: 'var(--border-subtle)',
             }}
-            className="w-11 h-6 rounded-full transition-colors relative"
+            className="w-11 h-6 rounded-full transition-colors relative border shadow-sm flex-shrink-0"
           >
             <div
-              className={`w-4 h-4 rounded-full bg-white transition-transform absolute top-1 ${
-                settings.keepScreenAwake ? 'right-1' : 'left-1'
+              className={`w-4 h-4 rounded-full bg-white transition-transform absolute top-0.5 ${
+                settings.keepScreenAwake ? 'right-0.5' : 'left-0.5'
               }`}
             />
           </button>
@@ -481,8 +518,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <Database size={14} />
             Copia de Seguridad y Datos Locales
           </h3>
-          <p style={{ color: 'var(--text-muted)' }} className="text-[11px] mt-0.5">
-            Respalda tus libros, colecciones y marcadores para no perderlos si cambias de móvil.
+          <p style={{ color: 'var(--text-muted)' }} className="text-[11px] mt-0.5 leading-relaxed">
+            Respalda en <code className="font-mono">.json</code> tus metadatos, progreso, colecciones,
+            marcadores, fuentes API y ajustes. Los archivos binarios (PDF/CBZ) permanecen en el
+            almacenamiento local del dispositivo.
           </p>
         </div>
 
@@ -630,14 +669,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                     </div>
                     <button
+                      type="button"
                       onClick={() => setPendingBackup(null)}
+                      aria-label="Cerrar ventana"
                       style={{
                         backgroundColor: 'var(--bg-elevated)',
+                        borderColor: 'var(--border-subtle)',
                         color: 'var(--text-secondary)',
                       }}
-                      className="w-7 h-7 rounded-full border flex items-center justify-center hover:opacity-100 transition active:scale-90"
+                      className="w-10 h-10 rounded-full border flex items-center justify-center hover:opacity-100 transition active:scale-90 flex-shrink-0"
                     >
-                      <X size={15} />
+                      <X size={16} />
                     </button>
                   </div>
 
@@ -678,6 +720,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </p>
                       </div>
                     </div>
+                    <p
+                      style={{ color: 'var(--text-muted)' }}
+                      className="text-[10px] leading-relaxed pt-1"
+                    >
+                      Este archivo <code className="font-mono">.json</code> restaura metadatos,
+                      progreso, colecciones, marcadores, fuentes API y ajustes. Los binarios
+                      PDF/CBZ locales existentes en este dispositivo se conservan, pero no se
+                      incluyen dentro del <code className="font-mono">.json</code>.
+                    </p>
                   </div>
 
                   {/* Selector de modo de restauración */}
@@ -709,7 +760,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {restoreMode === 'merge' && <Check size={14} />}
                         </div>
                         <p style={{ color: 'var(--text-muted)' }} className="text-[10px] font-normal mt-0.5">
-                          Conserva tus libros actuales y suma los del archivo
+                          Conserva tus datos actuales y suma los del archivo sin duplicar marcadores
                         </p>
                       </button>
 
@@ -736,7 +787,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {restoreMode === 'replace' && <Check size={14} />}
                         </div>
                         <p style={{ color: 'var(--text-muted)' }} className="text-[10px] font-normal mt-0.5">
-                          Sustituye la biblioteca por la copia exacta
+                          Sustituye catálogo y listas por la copia (conserva archivos locales coincidentes)
                         </p>
                       </button>
                     </div>

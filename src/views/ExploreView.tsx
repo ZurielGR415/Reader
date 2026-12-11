@@ -267,16 +267,21 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     };
   }, []);
 
-  // Close MangaDex Chapter Picker Modal on Android Back button / gesture
+  // Lock background scroll & close MangaDex Chapter Picker Modal on Android Back button / gesture
   useEffect(() => {
     if (!activeManga) return;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     pushNavigationEntry();
     const unregister = registerBackHandler(() => {
       chapterAbortRef.current?.abort();
       setActiveManga(null);
       return true;
     });
-    return () => unregister();
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      unregister();
+    };
   }, [activeManga]);
 
   const loadMangaChapters = async (
@@ -423,6 +428,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     fetchAbortRef.current = controller;
 
     setIsLoading(true);
+    setIsLoadingMore(false);
     setErrorMessage(null);
 
     try {
@@ -479,10 +485,15 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   };
 
   const handleLoadMore = async () => {
-    if (!nextUrl || isLoadingMore) return;
+    if (!nextUrl || isLoadingMore || isLoading) return;
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     setIsLoadingMore(true);
     try {
-      const result = await fetchCatalogFromApi(nextUrl, '');
+      const result = await fetchCatalogFromApi(nextUrl, '', controller.signal);
+      if (controller.signal.aborted) return;
       setCatalogItems((prev) => {
         const seen = new Set(prev.map((item) => item.id));
         const merged = [...prev];
@@ -496,16 +507,19 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
       });
       setNextUrl(result.nextUrl || null);
     } catch (err) {
+      if (controller.signal.aborted) return;
       showToast(
         err instanceof Error ? err.message : 'No se pudieron cargar más resultados.'
       );
     } finally {
-      setIsLoadingMore(false);
+      if (fetchAbortRef.current === controller) {
+        setIsLoadingMore(false);
+      }
     }
   };
 
   const handleSaveSource = async () => {
-    const raw = (connectedUrl || apiUrlInput).trim();
+    const raw = (apiUrlInput.trim() || connectedUrl).trim();
     if (!raw) return;
 
     try {
@@ -601,6 +615,11 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     }
   };
 
+  const openLiveBook = (snapshot: Book) => {
+    const live = existingBooks.find((b) => b.id === snapshot.id) || snapshot;
+    onOpenBook(live);
+  };
+
   // Match already-imported books by normalized title
   const existingByTitle = useMemo(() => {
     const map = new Map<string, Book>();
@@ -638,7 +657,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   }, [catalogItems]);
 
   const isCurrentSourceSaved = useMemo(() => {
-    const raw = (connectedUrl || apiUrlInput).trim();
+    const raw = (apiUrlInput.trim() || connectedUrl).trim();
     if (!raw) return false;
     try {
       const norm = validateApiUrl(raw).toString();
@@ -717,7 +736,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
-              className="w-full pl-8 pr-8 py-2.5 border rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              className="w-full pl-8 pr-10 py-2.5 min-h-[40px] border rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
             />
             {apiUrlInput && (
               <button
@@ -725,9 +744,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 onClick={() => setApiUrlInput('')}
                 aria-label="Limpiar URL"
                 style={{ color: 'var(--text-muted)' }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 hover:opacity-100"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center hover:opacity-100"
               >
-                <X size={13} />
+                <X size={14} />
               </button>
             )}
           </div>
@@ -739,7 +758,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               backgroundColor: 'var(--accent)',
               color: 'var(--accent-text)',
             }}
-            className="px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-sm transition active:scale-95 disabled:opacity-40 flex items-center gap-1.5 flex-shrink-0"
+            className="px-3.5 py-2.5 min-h-[40px] rounded-xl font-bold text-xs shadow-sm transition active:scale-95 disabled:opacity-40 flex items-center gap-1.5 flex-shrink-0"
           >
             {isLoading ? (
               <Loader2 size={14} className="animate-spin" />
@@ -761,9 +780,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--accent)',
               }}
-              className="px-2.5 py-1 rounded-lg border text-[10px] font-semibold flex items-center gap-1 transition active:scale-95"
+              className="px-3 py-1.5 min-h-[36px] rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition active:scale-95"
             >
-              <BookmarkPlus size={12} />
+              <BookmarkPlus size={13} />
               <span>Guardar API</span>
             </button>
           </div>
@@ -798,18 +817,18 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       : 'var(--border-subtle)',
                     color: isSelected ? 'var(--accent)' : 'var(--text-primary)',
                   }}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium cursor-pointer flex-shrink-0 transition active:scale-95"
+                  className="flex items-center gap-1.5 pl-3 pr-1 py-0.5 min-h-[40px] rounded-xl border text-[11px] font-medium cursor-pointer flex-shrink-0 transition active:scale-95"
                 >
-                  <Globe size={12} />
+                  <Globe size={13} className="flex-shrink-0" />
                   <span className="max-w-[140px] truncate">{src.name}</span>
                   <button
                     type="button"
                     onClick={(e) => handleDeleteSource(src.id, e)}
                     aria-label={`Eliminar ${src.name}`}
                     style={{ color: 'var(--text-muted)' }}
-                    className="p-0.5 rounded hover:text-red-400 transition"
+                    className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 hover:text-red-400 transition"
                   >
-                    <X size={11} />
+                    <X size={13} />
                   </button>
                 </div>
               );
@@ -857,10 +876,10 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-secondary)',
               }}
-              className="w-8 h-8 rounded-xl border flex items-center justify-center flex-shrink-0 transition active:scale-90 disabled:opacity-40"
+              className="w-10 h-10 rounded-xl border flex items-center justify-center flex-shrink-0 transition active:scale-90 disabled:opacity-40"
               title="Recargar catálogo"
             >
-              <RefreshCw size={13} className={isLoading ? 'animate-spin' : ''} />
+              <RefreshCw size={15} className={isLoading ? 'animate-spin' : ''} />
             </button>
           </div>
 
@@ -882,7 +901,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-primary)',
                 }}
-                className="w-full pl-8 pr-8 py-2 border rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                className="w-full pl-8 pr-10 py-2 min-h-[40px] border rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
               />
               {searchQuery && (
                 <button
@@ -895,9 +914,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   }}
                   aria-label="Limpiar búsqueda"
                   style={{ color: 'var(--text-muted)' }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2"
+                  className="absolute right-0.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center"
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               )}
             </div>
@@ -909,7 +928,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
-              className="px-3 py-2 border rounded-xl font-semibold text-xs flex-shrink-0 transition active:scale-95"
+              className="px-3.5 py-2 min-h-[40px] border rounded-xl font-semibold text-xs flex-shrink-0 transition active:scale-95"
             >
               Buscar
             </button>
@@ -933,7 +952,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         borderColor: 'var(--border-subtle)',
                       }
                 }
-                className="px-2.5 py-1 rounded-full border text-[10px] font-semibold transition flex-shrink-0"
+                className="px-3 py-1.5 min-h-[36px] rounded-full border text-[11px] font-semibold transition flex-shrink-0"
               >
                 Todos
               </button>
@@ -955,7 +974,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                           borderColor: 'var(--border-subtle)',
                         }
                   }
-                  className="px-2.5 py-1 rounded-full border text-[10px] font-semibold uppercase transition flex-shrink-0"
+                  className="px-3 py-1.5 min-h-[36px] rounded-full border text-[11px] font-semibold uppercase transition flex-shrink-0"
                 >
                   {fmt}
                 </button>
@@ -1004,7 +1023,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           >
             <Compass size={24} strokeWidth={1.8} />
           </div>
-          <div className="space-y-1 max-w-xs mx-auto">
+          <div className="space-y-1.5 max-w-xs mx-auto">
             <h3
               style={{ color: 'var(--text-primary)', fontFamily: 'var(--font-serif)' }}
               className="text-sm font-semibold"
@@ -1012,8 +1031,18 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               Conecta tu primera fuente
             </h3>
             <p style={{ color: 'var(--text-muted)' }} className="text-[11px] leading-relaxed">
-              Pega el enlace de la API JSON o catálogo OPDS de tu preferencia para explorar e importar archivos. Puedes usar <code className="px-1 py-0.5 rounded bg-black/20">{'{query}'}</code> en la URL para búsqueda remota.
+              Pega el enlace de tu API JSON o catálogo OPDS para explorar e importar archivos. Si tu servidor soporta búsqueda remota, incluye <code className="px-1 py-0.5 rounded bg-black/20">{'{query}'}</code> en la URL:
             </p>
+            <code
+              style={{
+                backgroundColor: 'var(--bg-input)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+              className="block px-2.5 py-1.5 rounded-xl border text-[10px] font-mono break-all"
+            >
+              https://tu-servidor.com/catalogo?q={'{query}'}
+            </code>
           </div>
         </div>
       )}
@@ -1163,20 +1192,20 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                           backgroundColor: 'var(--accent)',
                           color: 'var(--accent-text)',
                         }}
-                        className="px-3 py-1.5 rounded-xl font-bold text-[11px] flex items-center gap-1.5 shadow-sm transition active:scale-95"
+                        className="px-3 py-2 min-h-[38px] rounded-xl font-bold text-[11px] flex items-center gap-1.5 shadow-sm transition active:scale-95"
                       >
-                        <List size={12} />
+                        <List size={13} />
                         <span>Ver capítulos</span>
                       </button>
                     ) : importState.status === 'done' ? (
                       <button
                         type="button"
-                        onClick={() => onOpenBook(importState.book)}
+                        onClick={() => openLiveBook(importState.book)}
                         style={{
                           backgroundColor: 'var(--accent)',
                           color: 'var(--accent-text)',
                         }}
-                        className="px-3 py-1.5 rounded-xl font-bold text-[11px] flex items-center gap-1.5 shadow-sm transition active:scale-95"
+                        className="px-3 py-2 min-h-[38px] rounded-xl font-bold text-[11px] flex items-center gap-1.5 shadow-sm transition active:scale-95"
                       >
                         <CheckCircle2 size={13} />
                         <span>Leer ahora</span>
@@ -1185,15 +1214,15 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => onOpenBook(existingMatch)}
+                          onClick={() => openLiveBook(existingMatch)}
                           style={{
                             backgroundColor: 'var(--bg-elevated)',
                             borderColor: 'var(--accent)',
                             color: 'var(--accent)',
                           }}
-                          className="px-2.5 py-1.5 rounded-xl border font-semibold text-[11px] flex items-center gap-1 transition active:scale-95"
+                          className="px-3 py-2 min-h-[38px] rounded-xl border font-semibold text-[11px] flex items-center gap-1.5 transition active:scale-95"
                         >
-                          <BookOpen size={12} />
+                          <BookOpen size={13} />
                           <span>En biblioteca</span>
                         </button>
                       </div>
@@ -1209,7 +1238,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                           backgroundColor: 'var(--accent)',
                           color: 'var(--accent-text)',
                         }}
-                        className="px-3 py-1.5 rounded-xl font-bold text-[11px] flex items-center gap-1.5 shadow-sm transition active:scale-95 disabled:opacity-70"
+                        className="px-3 py-2 min-h-[38px] rounded-xl font-bold text-[11px] flex items-center gap-1.5 shadow-sm transition active:scale-95 disabled:opacity-70"
                       >
                         {importState.status === 'downloading' ? (
                           <>
@@ -1251,12 +1280,70 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
-              className="w-full py-2.5 border rounded-2xl font-semibold text-xs flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-50"
+              className="w-full py-2.5 min-h-[42px] border rounded-2xl font-semibold text-xs flex items-center justify-center gap-2 transition active:scale-[0.99] disabled:opacity-50"
             >
               {isLoadingMore && <Loader2 size={14} className="animate-spin" />}
               <span>{isLoadingMore ? 'Cargando más...' : 'Cargar más resultados'}</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* Empty State when filters or local search match 0 items */}
+      {!isLoading && !errorMessage && catalogItems.length > 0 && visibleItems.length === 0 && (
+        <div
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderColor: 'var(--border-subtle)',
+          }}
+          className="border rounded-2xl p-6 text-center space-y-2.5"
+        >
+          <Search size={22} style={{ color: 'var(--text-muted)' }} className="mx-auto opacity-70" />
+          <div className="space-y-1 max-w-xs mx-auto">
+            <p style={{ color: 'var(--text-primary)' }} className="text-xs font-semibold">
+              Sin coincidencias en los resultados cargados
+            </p>
+            <p style={{ color: 'var(--text-muted)' }} className="text-[11px] leading-relaxed">
+              {searchQuery.trim()
+                ? `No hay obras visibles para "${searchQuery.trim()}". Pulsa "Buscar" para consultar el servidor o limpia los filtros.`
+                : 'No hay obras disponibles con el formato seleccionado.'}
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+            {selectedFormat !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setSelectedFormat('all')}
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+                className="px-3 py-2 min-h-[38px] rounded-xl border text-[11px] font-semibold transition active:scale-95"
+              >
+                Ver todos los formatos
+              </button>
+            )}
+            {searchQuery.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  if (usedRemoteQuery && connectedUrl) {
+                    void loadCatalog(connectedUrl, '');
+                  }
+                }}
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--accent)',
+                }}
+                className="px-3 py-2 min-h-[38px] rounded-xl border text-[11px] font-semibold transition active:scale-95"
+              >
+                Limpiar búsqueda
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1278,7 +1365,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
-              className="w-full max-w-md min-w-0 overflow-hidden border-t sm:border rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl animate-modal-pop max-h-[85vh] flex flex-col space-y-3"
+              className="w-full max-w-md min-w-0 overflow-hidden border-t sm:border rounded-t-3xl sm:rounded-3xl px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl animate-modal-pop max-h-[85vh] flex flex-col space-y-3"
             >
               {/* Modal Header */}
               <div
@@ -1323,9 +1410,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                     backgroundColor: 'var(--bg-elevated)',
                     color: 'var(--text-secondary)',
                   }}
-                  className="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 transition active:scale-90"
+                  className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition active:scale-90"
                 >
-                  <X size={15} />
+                  <X size={18} />
                 </button>
               </div>
 
@@ -1365,7 +1452,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                                 borderColor: 'var(--border-subtle)',
                               }
                         }
-                        className="px-2.5 py-1 rounded-lg border text-[10px] font-semibold transition"
+                        className="px-2.5 py-1.5 min-h-[36px] rounded-xl border text-[11px] font-semibold transition"
                       >
                         {lang.label}
                       </button>
@@ -1406,6 +1493,11 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                     ch.chapter === 'Único'
                       ? 'Capítulo Único'
                       : `Capítulo ${ch.chapter}`;
+                  const chapterTag =
+                    ch.chapter === 'Único' ? 'Oneshot' : `Cap. ${ch.chapter}`;
+                  const existingChapterBook = existingByTitle.get(
+                    `${activeManga.title} — ${chapterTag}`.trim().toLowerCase()
+                  );
 
                   return (
                     <div
@@ -1450,16 +1542,33 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                           type="button"
                           onClick={() => {
                             setActiveManga(null);
-                            onOpenBook(st.book);
+                            openLiveBook(st.book);
                           }}
                           style={{
                             backgroundColor: 'var(--accent)',
                             color: 'var(--accent-text)',
                           }}
-                          className="px-2.5 py-1.5 rounded-xl font-bold text-[10px] flex items-center gap-1 flex-shrink-0 active:scale-95 transition"
+                          className="px-3 py-2 min-h-[38px] rounded-xl font-bold text-[11px] flex items-center gap-1.5 flex-shrink-0 active:scale-95 transition"
                         >
-                          <CheckCircle2 size={12} />
+                          <CheckCircle2 size={13} />
                           <span>Leer</span>
+                        </button>
+                      ) : existingChapterBook && st.status === 'idle' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveManga(null);
+                            openLiveBook(existingChapterBook);
+                          }}
+                          style={{
+                            backgroundColor: 'var(--bg-elevated)',
+                            borderColor: 'var(--accent)',
+                            color: 'var(--accent)',
+                          }}
+                          className="px-3 py-2 min-h-[38px] rounded-xl border font-semibold text-[11px] flex items-center gap-1.5 flex-shrink-0 active:scale-95 transition"
+                        >
+                          <BookOpen size={13} />
+                          <span>En biblioteca</span>
                         </button>
                       ) : (
                         <button
@@ -1472,21 +1581,21 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                             backgroundColor: 'var(--accent)',
                             color: 'var(--accent-text)',
                           }}
-                          className="px-2.5 py-1.5 rounded-xl font-bold text-[10px] flex items-center gap-1 flex-shrink-0 active:scale-95 transition disabled:opacity-70"
+                          className="px-3 py-2 min-h-[38px] rounded-xl font-bold text-[11px] flex items-center gap-1.5 flex-shrink-0 active:scale-95 transition disabled:opacity-70"
                         >
                           {st.status === 'downloading' ? (
                             <>
-                              <Loader2 size={11} className="animate-spin" />
+                              <Loader2 size={12} className="animate-spin" />
                               <span>{st.detail || `${st.progress ?? 0}%`}</span>
                             </>
                           ) : st.status === 'processing' ? (
                             <>
-                              <Loader2 size={11} className="animate-spin" />
+                              <Loader2 size={12} className="animate-spin" />
                               <span>CBZ...</span>
                             </>
                           ) : (
                             <>
-                              <Download size={11} />
+                              <Download size={12} />
                               <span>{st.status === 'error' ? 'Reintentar' : 'Importar'}</span>
                             </>
                           )}
@@ -1512,7 +1621,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       borderColor: 'var(--border-subtle)',
                       color: 'var(--text-primary)',
                     }}
-                    className="w-full py-2 rounded-xl border text-[11px] font-semibold transition active:scale-95"
+                    className="w-full py-2.5 min-h-[42px] rounded-xl border text-[11px] font-semibold transition active:scale-95"
                   >
                     Cargar más capítulos
                   </button>

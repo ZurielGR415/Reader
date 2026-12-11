@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -28,6 +28,11 @@ export const SortModal: React.FC<SortModalProps> = ({
   sortBy,
   onSortChange,
 }) => {
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   // Lock background scroll & close on Android Back button when modal is open
   useEffect(() => {
     if (!isOpen) return;
@@ -35,14 +40,14 @@ export const SortModal: React.FC<SortModalProps> = ({
     document.body.style.overflow = 'hidden';
     pushNavigationEntry();
     const unregister = registerBackHandler(() => {
-      onClose();
+      onCloseRef.current();
       return true;
     });
     return () => {
       document.body.style.overflow = originalOverflow;
       unregister();
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -138,9 +143,9 @@ export const SortModal: React.FC<SortModalProps> = ({
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-secondary)',
             }}
-            className="w-7 h-7 rounded-full border flex items-center justify-center hover:opacity-100 transition active:scale-90"
+            className="w-10 h-10 rounded-full border flex items-center justify-center hover:opacity-100 transition active:scale-90 flex-shrink-0"
           >
-            <X size={15} />
+            <X size={16} />
           </button>
         </div>
 

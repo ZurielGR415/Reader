@@ -41,6 +41,9 @@ export class LuminaDatabase extends Dexie {
     this.version(3).stores({
       apiSources: 'id, name, url, createdAt',
     });
+    this.version(4).stores({
+      books: 'id, title, author, format, isFavorite, currentPage, category, addedAt, lastReadAt',
+    });
   }
 }
 

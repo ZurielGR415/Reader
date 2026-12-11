@@ -15,12 +15,17 @@ import {
   Trash2,
   X,
   RotateCcw,
+  HelpCircle,
+  AlertTriangle,
 } from 'lucide-react';
 import type { Book, ReadingMode, ReaderTheme, ReaderSettings } from '../types/reader';
 import { db, type ReadingBookmark, type StoredBook } from '../db/readerDb';
 import {
   cleanupBookResources,
+  clearPageRenderError,
   getCachedPageUrl,
+  getPageRenderError,
+  markPageRenderError,
   preloadBookPages,
   subscribeToBookCache,
 } from '../services/documentReader';
@@ -47,6 +52,17 @@ interface ReaderViewProps {
   onUpdateProgress: (bookId: string, page: number) => void;
   onUpdateSettings: (newSettings: Partial<ReaderSettings>) => void;
   onUpdateReadingMode?: (bookId: string, mode: ReadingMode) => void;
+}
+
+const TAP_HINT_STORAGE_KEY = 'lumina_tap_hint_seen';
+
+function hasSeenTapHint(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(TAP_HINT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 function parseTranslateXFromTransform(transform: string): number {
@@ -105,11 +121,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   );
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [showTapHint, setShowTapHint] = useState<boolean>(true);
+  const [showTapHint, setShowTapHint] = useState<boolean>(() => !hasSeenTapHint());
 
   const [fileDataReady, setFileDataReady] = useState<number>(() =>
     (book as StoredBook).fileData ? 1 : 0
   );
+  const [fileDataStatus, setFileDataStatus] = useState<'ready' | 'loading' | 'missing'>(() => {
+    if (book.format === 'epub') return 'ready';
+    if ((book as StoredBook).fileData) return 'ready';
+    if (book.pages && book.pages.some((p) => Boolean(p) && !isSessionBlobUrl(p))) {
+      return 'ready';
+    }
+    return 'loading';
+  });
   const [, setCacheVersion] = useState<number>(0);
 
   // Refs for zero-rerender GPU track manipulation and async safety
@@ -216,9 +240,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     isPanningRef.current = false;
   }, []);
 
+  const dismissTapHint = useCallback(() => {
+    setShowTapHint(false);
+    try {
+      window.localStorage.setItem(TAP_HINT_STORAGE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   // Synchronous page URL lookup from shared LRU cache (ignoring stale blob: URLs)
   const getPageUrl = (p: number): string | null => {
     if (p < 1 || p > safeTotalPages) return null;
+    if (fileDataStatus === 'missing') return null;
+
     const cached = getCachedPageUrl(book.id, p);
     if (cached) return cached;
 
@@ -231,7 +266,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       p === 1 &&
       book.coverUrl &&
       !isSessionBlobUrl(book.coverUrl) &&
-      !book.coverUrl.includes('images.unsplash.com')
+      !book.coverUrl.includes('images.unsplash.com') &&
+      !book.coverUrl.startsWith('data:image/svg+xml') &&
+      !getPageRenderError(book.id, 1)
     ) {
       return book.coverUrl;
     }
@@ -239,33 +276,92 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return null;
   };
 
+  const handleRetryPage = useCallback(
+    (pageNum: number, e?: React.MouseEvent) => {
+      if (e) e.stopPropagation();
+      clearPageRenderError(book.id, pageNum);
+      const fileData = fileDataRef.current;
+      if (!fileData) {
+        setFileDataStatus('missing');
+        return;
+      }
+      const preferredType = book.format === 'pdf' ? 'pdf' : undefined;
+      const radius = effectiveReadingMode === 'vertical' ? 3 : 2;
+      preloadBookPages(book.id, fileData, pageNum, safeTotalPages, preferredType, radius);
+    },
+    [book.id, book.format, effectiveReadingMode, safeTotalPages]
+  );
+
+  const handleImageError = useCallback(
+    (pageNum: number, failedUrl: string) => {
+      const cached = getCachedPageUrl(book.id, pageNum);
+      if (cached === failedUrl) {
+        markPageRenderError(
+          book.id,
+          pageNum,
+          'No se pudo decodificar la imagen de esta página.'
+        );
+      } else if (fileDataRef.current) {
+        const preferredType = book.format === 'pdf' ? 'pdf' : undefined;
+        const radius = effectiveReadingMode === 'vertical' ? 3 : 2;
+        preloadBookPages(
+          book.id,
+          fileDataRef.current,
+          pageNum,
+          safeTotalPages,
+          preferredType,
+          radius
+        );
+      }
+    },
+    [book.id, book.format, effectiveReadingMode, safeTotalPages]
+  );
+
   // Load book state and bookmarks when book.id changes
   useEffect(() => {
     let isMounted = true;
     const clampedStart = clampPage(book.currentPage || 1, safeTotalPages);
+    const nextMode: ReadingMode =
+      book.format === 'epub' && book.readingMode === 'vertical' ? 'ltr' : book.readingMode;
     currentPageRef.current = clampedStart;
     setCurrentPage(clampedStart);
-    setReadingMode(
-      book.format === 'epub' && book.readingMode === 'vertical' ? 'ltr' : book.readingMode
-    );
+    setReadingMode(nextMode);
+    if (book.format !== 'epub' && nextMode === 'vertical' && clampedStart > 1) {
+      programmaticScrollRef.current = true;
+    }
     resetZoom();
     pendingSlideRef.current = null;
     applyTrackTransform(0, 'none');
 
+    const hasInlinePages = Boolean(
+      book.pages && book.pages.some((p) => Boolean(p) && !isSessionBlobUrl(p))
+    );
     const initialData = (book as StoredBook).fileData || null;
     fileDataRef.current = initialData;
     setFileDataReady(initialData ? 1 : 0);
 
-    if (!initialData) {
+    if (book.format === 'epub' || initialData || hasInlinePages) {
+      setFileDataStatus('ready');
+    } else {
+      setFileDataStatus('loading');
       db.books
         .get(book.id)
         .then((stored) => {
-          if (isMounted && stored?.fileData) {
+          if (!isMounted) return;
+          if (stored?.fileData) {
             fileDataRef.current = stored.fileData;
             setFileDataReady((v) => v + 1);
+            setFileDataStatus('ready');
+          } else {
+            setFileDataStatus('missing');
           }
         })
-        .catch((err) => console.error('Error loading fileData from IndexedDB:', err));
+        .catch((err) => {
+          console.error('Error loading fileData from IndexedDB:', err);
+          if (isMounted) {
+            setFileDataStatus('missing');
+          }
+        });
     }
 
     db.bookmarks
@@ -299,6 +395,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     zoomLevel,
     onClose,
     resetZoom,
+    dismissTapHint,
   });
   backStateRef.current = {
     showControlsModal,
@@ -307,6 +404,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     zoomLevel,
     onClose,
     resetZoom,
+    dismissTapHint,
   };
 
   useEffect(() => {
@@ -322,7 +420,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         return true;
       }
       if (state.showTapHint) {
-        setShowTapHint(false);
+        state.dismissTapHint();
         return true;
       }
       if (state.zoomLevel > 100) {
@@ -450,8 +548,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     pageEl.scrollIntoView({ behavior: 'auto', block: 'start' });
     programmaticScrollTimerRef.current = setTimeout(() => {
       programmaticScrollRef.current = false;
-    }, 180);
+    }, 320);
   }, []);
+
+  // Preserve saved progress when opening or switching to vertical Webtoon mode
+  useLayoutEffect(() => {
+    if (book.format === 'epub' || effectiveReadingMode !== 'vertical') {
+      return;
+    }
+
+    const target = currentPageRef.current;
+    if (target <= 1) {
+      programmaticScrollRef.current = false;
+      return;
+    }
+
+    programmaticScrollRef.current = true;
+    scrollToVerticalPage(target);
+    const frameId = requestAnimationFrame(() => {
+      scrollToVerticalPage(target);
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [book.id, book.format, effectiveReadingMode, fileDataStatus, scrollToVerticalPage]);
 
   // Track visible page automatically while scrolling in vertical Webtoon mode
   useEffect(() => {
@@ -489,6 +607,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         if (bestPage !== currentPageRef.current) {
           currentPageRef.current = bestPage;
           setCurrentPage(bestPage);
+          setShowHUD(false);
           onUpdateProgress(book.id, bestPage);
         }
       },
@@ -503,7 +622,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return () => {
       observer.disconnect();
     };
-  }, [book.id, book.format, effectiveReadingMode, safeTotalPages, onUpdateProgress]);
+  }, [book.id, book.format, effectiveReadingMode, safeTotalPages, fileDataStatus, onUpdateProgress]);
 
   // Unified page turn / jump handler
   const commitPageChange = useCallback(
@@ -514,6 +633,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         liveTrackX?: number;
         releaseVelocity?: number;
         scrollVertical?: boolean;
+        hideHud?: boolean;
       }
     ) => {
       const next = clampPage(targetPage, safeTotalPages);
@@ -529,6 +649,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           );
         }
         return;
+      }
+
+      if (options?.hideHud) {
+        setShowHUD(false);
       }
 
       if (zoomLevelRef.current > 100) {
@@ -603,6 +727,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const handleReadingModeChange = (newMode: ReadingMode) => {
     const normalizedMode: ReadingMode =
       book.format === 'epub' && newMode === 'vertical' ? 'ltr' : newMode;
+    if (book.format !== 'epub' && normalizedMode === 'vertical' && currentPageRef.current > 1) {
+      programmaticScrollRef.current = true;
+    }
     setReadingMode(normalizedMode);
     pendingSlideRef.current = null;
     applyTrackTransform(0, 'none');
@@ -622,6 +749,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       try {
         await db.bookmarks.delete(existing.id);
         setBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
+        setFilterToast(null);
+        setLeftHandedToast(null);
         setBookmarkToast(`Marcador de pág. ${currentPage} eliminado`);
       } catch (err) {
         console.error('Error removing bookmark:', err);
@@ -635,6 +764,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       try {
         const id = await db.bookmarks.add(newBm);
         setBookmarks((prev) => [...prev, { ...newBm, id }].sort((a, b) => a.page - b.page));
+        setFilterToast(null);
+        setLeftHandedToast(null);
         setBookmarkToast(`Página ${currentPage} guardada en marcadores`);
       } catch (err) {
         console.error('Error adding bookmark:', err);
@@ -885,7 +1016,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const isCenterTap =
           zoomLevelRef.current > 100 ||
           effectiveReadingMode === 'vertical' ||
-          book.format === 'epub' ||
           (relativeX > 0.3 && relativeX < 0.7);
 
         if (!isCenterTap) {
@@ -908,10 +1038,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
           if (action.type === 'turn-page' && action.targetPage !== undefined) {
             commitPageChange(action.targetPage, {
-              animate: true,
+              animate: book.format !== 'epub',
               liveTrackX: currentDragOffsetRef.current,
+              hideHud: true,
             });
-          } else {
+          } else if (book.format !== 'epub') {
             applyTrackTransform(
               0,
               prefersReducedMotion() ? 'none' : 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1)'
@@ -982,6 +1113,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             animate: true,
             liveTrackX: currentDragOffsetRef.current,
             releaseVelocity,
+            hideHud: true,
           });
           isSwiping.current = false;
           return;
@@ -996,7 +1128,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       } else if (book.format === 'epub' && Math.abs(deltaX) > 45 && Math.abs(deltaX) > Math.abs(deltaY) * 1.2) {
         const deltaPage =
           effectiveReadingMode === 'rtl' ? (deltaX > 0 ? 1 : -1) : deltaX < 0 ? 1 : -1;
-        commitPageChange(currentPageRef.current + deltaPage);
+        commitPageChange(currentPageRef.current + deltaPage, { hideHud: true });
       }
 
       gestureAxisRef.current = 'none';
@@ -1020,6 +1152,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const nextState = !eyeComfort;
     setEyeComfort(nextState);
     onUpdateSettings({ eyeComfortFilter: nextState });
+    setBookmarkToast(null);
+    setLeftHandedToast(null);
     setFilterToast(
       nextState
         ? 'Filtro protector activado (Luz cálida)'
@@ -1061,7 +1195,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (action.type === 'toggle-hud') {
       setShowHUD((prev) => !prev);
     } else if (action.type === 'turn-page' && action.targetPage !== undefined) {
-      commitPageChange(action.targetPage, { animate: true });
+      commitPageChange(action.targetPage, {
+        animate: book.format !== 'epub',
+        hideHud: true,
+      });
     }
   };
 
@@ -1083,7 +1220,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           e.preventDefault();
           if (showControlsModal) setShowControlsModal(false);
           else if (showBookmarksModal) setShowBookmarksModal(false);
-          else if (showTapHint) setShowTapHint(false);
+          else if (showTapHint) dismissTapHint();
         }
         return;
       }
@@ -1093,12 +1230,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const delta = effectiveReadingMode === 'rtl' ? -1 : 1;
         commitPageChange(currentPageRef.current + delta, {
           animate: book.format !== 'epub' && effectiveReadingMode !== 'vertical',
+          hideHud: true,
         });
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         const delta = effectiveReadingMode === 'rtl' ? 1 : -1;
         commitPageChange(currentPageRef.current + delta, {
           animate: book.format !== 'epub' && effectiveReadingMode !== 'vertical',
+          hideHud: true,
         });
       } else if (e.key === 'Escape') {
         e.preventDefault();
@@ -1124,6 +1263,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     commitPageChange,
     resetZoom,
     onClose,
+    dismissTapHint,
   ]);
 
   // Text content for EPUB/TXT
@@ -1177,24 +1317,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Toast Alert for Filter Toggle */}
       {filterToast && (
-        <div className="hud-element absolute top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border border-amber-500/50 text-amber-300 text-xs px-3.5 py-1.5 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-fade-in pointer-events-none">
-          <Eye size={14} className="text-amber-400" />
-          <span className="font-semibold">{filterToast}</span>
+        <div className="hud-element absolute top-16 left-1/2 -translate-x-1/2 z-[60] bg-slate-900/95 border border-amber-500/50 text-amber-300 text-xs px-3.5 py-1.5 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-fade-in pointer-events-none max-w-[90vw] whitespace-nowrap">
+          <Eye size={14} className="text-amber-400 flex-shrink-0" />
+          <span className="font-semibold truncate">{filterToast}</span>
         </div>
       )}
 
       {/* Toast Alert for Bookmark Toggle */}
       {bookmarkToast && (
-        <div className="hud-element absolute top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border border-amber-500/50 text-amber-300 text-xs px-3.5 py-1.5 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-fade-in pointer-events-none">
-          <Bookmark size={14} className="fill-amber-400 text-amber-400" />
-          <span className="font-semibold">{bookmarkToast}</span>
+        <div className="hud-element absolute top-16 left-1/2 -translate-x-1/2 z-[60] bg-slate-900/95 border border-amber-500/50 text-amber-300 text-xs px-3.5 py-1.5 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-fade-in pointer-events-none max-w-[90vw] whitespace-nowrap">
+          <Bookmark size={14} className="fill-amber-400 text-amber-400 flex-shrink-0" />
+          <span className="font-semibold truncate">{bookmarkToast}</span>
         </div>
       )}
 
       {/* Toast Alert for Left-Handed Mode Toggle */}
       {leftHandedToast && (
-        <div className="hud-element absolute top-16 left-1/2 -translate-x-1/2 z-50 bg-stone-900/95 border border-[var(--accent)] text-[var(--accent)] text-xs px-3.5 py-1.5 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-fade-in pointer-events-none">
-          <span className="font-medium">{leftHandedToast}</span>
+        <div className="hud-element absolute top-16 left-1/2 -translate-x-1/2 z-[60] bg-stone-900/95 border border-[var(--accent)] text-[var(--accent)] text-xs px-3.5 py-1.5 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-fade-in pointer-events-none max-w-[90vw] whitespace-nowrap">
+          <span className="font-medium truncate">{leftHandedToast}</span>
         </div>
       )}
 
@@ -1206,40 +1346,45 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             borderColor: 'var(--border-subtle)',
             color: 'var(--text-primary)',
           }}
-          className="hud-element absolute bottom-24 left-1/2 -translate-x-1/2 z-40 backdrop-blur-md border text-xs px-3.5 py-1.5 rounded-full shadow-2xl flex items-center gap-2 animate-modal-pop"
+          className="hud-element absolute bottom-28 left-1/2 -translate-x-1/2 z-40 backdrop-blur-md border text-xs pl-3.5 pr-1 py-0.5 rounded-full shadow-2xl flex items-center gap-2 animate-modal-pop"
         >
-          <span className="font-bold text-[var(--accent)]">Zoom {zoomLevel}%</span>
-          <span style={{ color: 'var(--text-muted)' }} className="text-[10px]">• 2 toques para restaurar</span>
+          <span className="font-bold text-[var(--accent)] whitespace-nowrap">Zoom {zoomLevel}%</span>
+          <span style={{ color: 'var(--text-muted)' }} className="text-[10px] whitespace-nowrap">• 2 toques para restaurar</span>
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               resetZoom();
             }}
-            className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-xs ml-0.5 active:scale-90"
+            aria-label="Restablecer zoom normal"
+            className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-xs active:scale-90 flex-shrink-0"
             title="Restablecer zoom normal"
           >
-            <RotateCcw size={11} />
+            <RotateCcw size={14} />
           </button>
         </div>
       )}
 
-      {/* Tap hint overlay for first-time orientation */}
+      {/* Tap hint overlay for first-time orientation (persisted in localStorage) */}
       {showTapHint && (
         <div
           onClick={(e) => {
             e.stopPropagation();
-            setShowTapHint(false);
+            dismissTapHint();
           }}
           className="hud-element absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-fade-in"
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Guía de controles táctiles"
             onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: 'var(--bg-card)',
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-primary)',
             }}
-            className="max-w-xs border p-5 rounded-3xl shadow-2xl space-y-4"
+            className="max-w-xs w-full border p-5 rounded-3xl shadow-2xl space-y-4"
           >
             <div
               style={{
@@ -1252,69 +1397,134 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
             <div className="space-y-1">
               <h4 className="text-base font-medium" style={{ fontFamily: 'var(--font-serif)' }}>
-                {effectiveReadingMode === 'rtl' ? 'Modo Manga (Derecha a Izquierda)' : 'Controles de Lectura'}
+                {book.format !== 'epub' && effectiveReadingMode === 'vertical'
+                  ? 'Modo Webtoon (Scroll Vertical)'
+                  : book.format === 'epub'
+                    ? effectiveReadingMode === 'rtl'
+                      ? 'Lectura de Libro (Invertido RTL)'
+                      : 'Controles de Lectura'
+                    : effectiveReadingMode === 'rtl'
+                      ? 'Modo Manga (Derecha a Izquierda)'
+                      : 'Controles de Lectura'}
               </h4>
-              {settings.invertTapZones && (
+              {settings.invertTapZones && effectiveReadingMode !== 'vertical' && (
                 <div className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30">
                   Modo para zurdos activo
                 </div>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-1.5 text-[11px] py-2">
-              <div
-                style={{
-                  backgroundColor: 'var(--bg-input)',
-                  borderColor: 'var(--border-subtle)',
-                }}
-                className="p-2 rounded-xl border"
-              >
-                <p style={{ color: 'var(--accent)' }} className="font-bold">
-                  {(effectiveReadingMode === 'rtl' ? !settings.invertTapZones : settings.invertTapZones)
-                    ? 'Avanzar ➔'
-                    : '◀ Atrás'}
-                </p>
-                <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
-                  Toque Izquierdo
+
+            {book.format !== 'epub' && effectiveReadingMode === 'vertical' ? (
+              <div className="grid grid-cols-3 gap-1.5 text-[11px] py-2">
+                <div
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                  className="p-2 rounded-xl border"
+                >
+                  <p style={{ color: 'var(--accent)' }} className="font-bold">
+                    Scroll ↑↓
+                  </p>
+                  <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
+                    Lectura continua
+                  </p>
+                </div>
+                <div
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                  className="p-2 rounded-xl border"
+                >
+                  <p style={{ color: 'var(--accent)' }} className="font-bold">
+                    Menú ≡
+                  </p>
+                  <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
+                    Toque simple
+                  </p>
+                </div>
+                <div
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                  className="p-2 rounded-xl border"
+                >
+                  <p style={{ color: 'var(--accent)' }} className="font-bold">
+                    Zoom +
+                  </p>
+                  <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
+                    Doble toque
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="grid grid-cols-3 gap-1.5 text-[11px] py-1">
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                    className="p-2 rounded-xl border"
+                  >
+                    <p style={{ color: 'var(--accent)' }} className="font-bold">
+                      {(effectiveReadingMode === 'rtl' ? !settings.invertTapZones : settings.invertTapZones)
+                        ? 'Avanzar ➔'
+                        : '◀ Atrás'}
+                    </p>
+                    <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
+                      Toque Izquierdo
+                    </p>
+                  </div>
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                    className="p-2 rounded-xl border"
+                  >
+                    <p style={{ color: 'var(--accent)' }} className="font-bold">
+                      Menú ≡
+                    </p>
+                    <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
+                      Toque Central
+                    </p>
+                  </div>
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      borderColor: 'var(--border-subtle)',
+                    }}
+                    className="p-2 rounded-xl border"
+                  >
+                    <p style={{ color: 'var(--accent)' }} className="font-bold">
+                      {(effectiveReadingMode === 'rtl' ? !settings.invertTapZones : settings.invertTapZones)
+                        ? '◀ Atrás'
+                        : 'Avanzar ➔'}
+                    </p>
+                    <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
+                      Toque Derecho
+                    </p>
+                  </div>
+                </div>
+                <p style={{ color: 'var(--text-muted)' }} className="text-[11px] leading-relaxed">
+                  {book.format === 'epub'
+                    ? 'También puedes deslizar horizontalmente para pasar de página.'
+                    : 'Desliza horizontalmente para pasar página • Doble toque al centro para zoom.'}
                 </p>
               </div>
-              <div
-                style={{
-                  backgroundColor: 'var(--bg-input)',
-                  borderColor: 'var(--border-subtle)',
-                }}
-                className="p-2 rounded-xl border"
-              >
-                <p style={{ color: 'var(--accent)' }} className="font-bold">
-                  Menú ≡
-                </p>
-                <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
-                  Toque Central
-                </p>
-              </div>
-              <div
-                style={{
-                  backgroundColor: 'var(--bg-input)',
-                  borderColor: 'var(--border-subtle)',
-                }}
-                className="p-2 rounded-xl border"
-              >
-                <p style={{ color: 'var(--accent)' }} className="font-bold">
-                  {(effectiveReadingMode === 'rtl' ? !settings.invertTapZones : settings.invertTapZones)
-                    ? '◀ Atrás'
-                    : 'Avanzar ➔'}
-                </p>
-                <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
-                  Toque Derecho
-                </p>
-              </div>
-            </div>
+            )}
+
             <button
-              onClick={() => setShowTapHint(false)}
+              type="button"
+              onClick={dismissTapHint}
               style={{
                 backgroundColor: 'var(--accent)',
                 color: 'var(--accent-text)',
               }}
-              className="w-full py-2.5 font-bold text-xs rounded-xl shadow-md transition active:scale-95"
+              className="w-full min-h-[44px] py-2.5 font-bold text-xs rounded-xl shadow-md transition active:scale-95"
             >
               ¡Entendido, Comenzar a Leer!
             </button>
@@ -1329,12 +1539,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           borderColor: 'var(--border-subtle)',
           paddingTop: 'max(2rem, calc(env(safe-area-inset-top, 0px) + 0.625rem))',
         }}
-        className={`hud-element absolute top-0 left-0 right-0 z-40 backdrop-blur-xl border-b px-3.5 pb-2.5 flex items-center justify-between gap-2 transition-transform duration-300 ${
+        className={`hud-element absolute top-0 left-0 right-0 z-40 backdrop-blur-xl border-b px-3 pb-2.5 flex items-center justify-between gap-2 transition-transform duration-300 ${
           showHUD ? 'translate-y-0' : '-translate-y-full'
         }`}
       >
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
+            type="button"
             onClick={onClose}
             aria-label="Volver a la biblioteca"
             style={{
@@ -1342,9 +1553,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-primary)',
             }}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition active:scale-90 flex-shrink-0"
+            className="w-10 h-10 rounded-full border flex items-center justify-center transition active:scale-90 flex-shrink-0"
           >
-            <ArrowLeft size={17} />
+            <ArrowLeft size={18} />
           </button>
           <div className="min-w-0 flex-1">
             <h2 style={{ color: 'var(--text-primary)' }} className="text-xs sm:text-sm font-bold truncate">
@@ -1356,9 +1567,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+        <div className="flex items-center gap-1.5 flex-shrink-0">
           {/* Eye Comfort Filter: Compact round icon button */}
           <button
+            type="button"
             onClick={toggleEyeComfort}
             aria-label="Activar o desactivar filtro protector de vista"
             style={
@@ -1375,17 +1587,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     color: 'var(--text-secondary)',
                   }
             }
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition active:scale-90 shadow-sm"
+            className="w-10 h-10 rounded-full border flex items-center justify-center transition active:scale-90 shadow-sm"
             title={eyeComfort ? 'Filtro protector activo (Luz cálida)' : 'Activar filtro protector'}
           >
             <Eye
-              size={15}
+              size={17}
               className={eyeComfort ? 'stroke-[2.2] text-amber-400' : ''}
             />
           </button>
 
           {/* Bookmark Button: Compact round icon button */}
           <button
+            type="button"
             onClick={handleToggleBookmark}
             aria-label={isCurrentPageBookmarked ? 'Quitar marcador' : 'Guardar marcador de página'}
             style={
@@ -1401,17 +1614,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     color: 'var(--text-secondary)',
                   }
             }
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition active:scale-90 shadow-sm"
+            className="w-10 h-10 rounded-full border flex items-center justify-center transition active:scale-90 shadow-sm"
             title={isCurrentPageBookmarked ? 'Página marcada' : 'Marcar página actual'}
           >
             <Bookmark
-              size={15}
+              size={17}
               className={isCurrentPageBookmarked ? 'fill-amber-400 text-amber-400' : ''}
             />
           </button>
 
           {/* Reader Settings / Options Button */}
           <button
+            type="button"
             onClick={() => setShowControlsModal(true)}
             aria-label="Ajustes de visualización y opciones"
             style={{
@@ -1419,10 +1633,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-primary)',
             }}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border flex items-center justify-center transition active:scale-90 shadow-sm"
+            className="w-10 h-10 rounded-full border flex items-center justify-center transition active:scale-90 shadow-sm"
             title="Ajustes de lectura"
           >
-            <Settings2 size={15} />
+            <Settings2 size={17} />
           </button>
         </div>
       </div>
@@ -1468,8 +1682,45 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
 
+        {/* MISSING LOCAL BINARY NOTICE (e.g. restored metadata backup without fileData) */}
+        {book.format !== 'epub' && fileDataStatus === 'missing' && (
+          <div className="hud-element w-full h-full flex items-center justify-center p-6">
+            <div
+              style={{
+                backgroundColor: 'var(--bg-card)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+              className="w-full max-w-sm border rounded-3xl p-6 text-center shadow-2xl space-y-4"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
+                <AlertTriangle size={24} />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold">
+                  Archivo no disponible en este dispositivo
+                </h3>
+                <p style={{ color: 'var(--text-muted)' }} className="text-xs leading-relaxed">
+                  Esta obra no tiene un archivo local guardado (por ejemplo, si fue restaurada desde una copia de seguridad sin el binario original). Vuelve a importar el archivo para leerlo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--accent-text)',
+                }}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl font-bold text-xs shadow-md transition active:scale-95"
+              >
+                Volver a la biblioteca
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* WEBTOON / VERTICAL CONTINUOUS SCROLL MODE (only for visual formats) */}
-        {book.format !== 'epub' && effectiveReadingMode === 'vertical' && (
+        {book.format !== 'epub' && fileDataStatus !== 'missing' && effectiveReadingMode === 'vertical' && (
           <div
             ref={verticalScrollRef}
             className="w-full h-full overflow-y-auto no-scrollbar flex flex-col items-center"
@@ -1487,6 +1738,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             >
               {verticalPageNumbers.map((pageNum) => {
                 const url = getPageUrl(pageNum);
+                const pageError = getPageRenderError(book.id, pageNum);
                 return (
                   <div
                     key={pageNum}
@@ -1506,8 +1758,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         alt={`Panel ${pageNum}`}
                         draggable={false}
                         decoding="async"
+                        onError={() => handleImageError(pageNum, url)}
                         className="w-full object-contain block shadow-lg"
                       />
+                    ) : pageError ? (
+                      <div
+                        style={{
+                          backgroundColor: 'var(--bg-card)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                        className="hud-element w-full min-h-[45vh] my-2 mx-4 p-6 rounded-2xl border flex flex-col items-center justify-center text-center gap-3 shadow-lg"
+                      >
+                        <AlertTriangle size={24} className="text-amber-400" />
+                        <div className="space-y-1 max-w-xs">
+                          <p className="text-xs font-bold">No se pudo cargar la página {pageNum}</p>
+                          <p style={{ color: 'var(--text-muted)' }} className="text-[11px] leading-relaxed">
+                            {pageError}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => handleRetryPage(pageNum, e)}
+                          style={{
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--accent-text)',
+                          }}
+                          className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition active:scale-95"
+                        >
+                          <RotateCcw size={14} />
+                          <span>Reintentar</span>
+                        </button>
+                      </div>
                     ) : (
                       <div className="w-full min-h-[70vh] bg-stone-900/40 border-y border-white/5 flex flex-col items-center justify-center gap-2 text-stone-500">
                         <div className="w-6 h-6 border-2 border-stone-700 border-t-[var(--accent)] rounded-full animate-spin" />
@@ -1525,7 +1807,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         )}
 
         {/* MANGA / COMIC / PDF / WEBTOON INTERACTIVE 3-PANEL GPU SLIDING CAROUSEL */}
-        {book.format !== 'epub' && effectiveReadingMode !== 'vertical' && (
+        {book.format !== 'epub' && fileDataStatus !== 'missing' && effectiveReadingMode !== 'vertical' && (
           <div
             ref={containerRef}
             className="relative w-full h-full flex items-center justify-center select-none touch-none overflow-hidden"
@@ -1541,6 +1823,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             >
               {visiblePages.map((pageNum: number) => {
                 const url = getPageUrl(pageNum);
+                const pageError = getPageRenderError(book.id, pageNum);
                 const slotPercent = getPanelSlotPercent(
                   pageNum,
                   currentPage,
@@ -1576,8 +1859,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             draggable={false}
                             loading="eager"
                             decoding="async"
+                            onError={() => handleImageError(pageNum, url)}
                             className="max-h-full max-w-full p-2 sm:p-4 object-contain rounded-lg shadow-2xl select-none"
                           />
+                        ) : pageError ? (
+                          <div
+                            style={{
+                              backgroundColor: 'var(--bg-card)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }}
+                            className="hud-element pointer-events-auto w-full max-w-xs mx-6 p-6 rounded-3xl border flex flex-col items-center justify-center text-center gap-3 shadow-2xl"
+                          >
+                            <AlertTriangle size={26} className="text-amber-400" />
+                            <div className="space-y-1">
+                              <p className="text-sm font-bold">No se pudo cargar la página {pageNum}</p>
+                              <p style={{ color: 'var(--text-muted)' }} className="text-xs leading-relaxed">
+                                {pageError}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => handleRetryPage(pageNum, e)}
+                              style={{
+                                backgroundColor: 'var(--accent)',
+                                color: 'var(--accent-text)',
+                              }}
+                              className="min-h-[44px] px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 shadow-md transition active:scale-95"
+                            >
+                              <RotateCcw size={14} />
+                              <span>Reintentar</span>
+                            </button>
+                          </div>
                         ) : (
                           <div className="w-full h-full max-w-lg max-h-[85vh] m-4 rounded-xl bg-stone-900/40 border border-white/5 flex flex-col items-center justify-center gap-2 text-stone-500 shadow-xl">
                             <div className="w-7 h-7 border-2 border-stone-700 border-t-[var(--accent)] rounded-full animate-spin" />
@@ -1592,8 +1905,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         draggable={false}
                         loading="eager"
                         decoding="async"
+                        onError={() => handleImageError(pageNum, url)}
                         className="max-h-full max-w-full p-2 sm:p-4 object-contain rounded-lg shadow-2xl select-none"
                       />
+                    ) : pageError ? (
+                      <div
+                        style={{
+                          backgroundColor: 'var(--bg-card)',
+                          borderColor: 'var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                        className="w-full max-w-xs mx-6 p-6 rounded-3xl border flex flex-col items-center justify-center text-center gap-2 shadow-xl"
+                      >
+                        <AlertTriangle size={22} className="text-amber-400" />
+                        <p className="text-xs font-bold">Error en página {pageNum}</p>
+                      </div>
                     ) : (
                       <div className="w-full h-full max-w-lg max-h-[85vh] m-4 rounded-xl bg-stone-900/40 border border-white/5 flex flex-col items-center justify-center gap-2 text-stone-500 shadow-xl">
                         <div className="w-7 h-7 border-2 border-stone-700 border-t-[var(--accent)] rounded-full animate-spin" />
@@ -1624,37 +1950,42 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           borderColor: 'var(--border-subtle)',
           paddingBottom: 'max(0.85rem, calc(env(safe-area-inset-bottom, 0px) + 0.5rem))',
         }}
-        className={`hud-element absolute bottom-0 left-0 right-0 z-40 backdrop-blur-xl border-t px-5 pt-3 space-y-2.5 transition-transform duration-300 ${
+        className={`hud-element absolute bottom-0 left-0 right-0 z-40 backdrop-blur-xl border-t px-3 sm:px-5 pt-2.5 space-y-2 transition-transform duration-300 ${
           showHUD ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
         {/* Slider & Page Jump (Inverted for Manga RTL) */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           {effectiveReadingMode === 'rtl' ? (
             <button
+              type="button"
               onClick={() => commitPageChange(currentPage + 1, { animate: true })}
               disabled={currentPage >= safeTotalPages}
+              aria-label="Avanzar página (RTL)"
               style={{ color: 'var(--text-secondary)' }}
-              className="p-1 rounded hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90"
-              title="Avanzar (Manga RTL)"
+              className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90 flex-shrink-0"
+              title="Avanzar (RTL)"
             >
               <ChevronLeft size={20} />
             </button>
           ) : (
             <button
+              type="button"
               onClick={() => commitPageChange(currentPage - 1, { animate: true })}
               disabled={currentPage <= 1}
+              aria-label="Página anterior"
               style={{ color: 'var(--text-secondary)' }}
-              className="p-1 rounded hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90"
+              className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90 flex-shrink-0"
               title="Página anterior"
             >
               <ChevronLeft size={20} />
             </button>
           )}
 
-          <div className="flex-1 relative flex items-center">
+          <div className="flex-1 relative flex items-center min-h-[40px]">
             <input
               type="range"
+              aria-label="Progreso de lectura"
               dir={effectiveReadingMode === 'rtl' ? 'rtl' : 'ltr'}
               min={1}
               max={safeTotalPages}
@@ -1664,26 +1995,30 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 accentColor: 'var(--accent)',
                 direction: effectiveReadingMode === 'rtl' ? 'rtl' : 'ltr',
               }}
-              className="w-full h-1.5 rounded-lg cursor-pointer bg-slate-700/40"
+              className="w-full h-2 rounded-lg cursor-pointer bg-slate-700/40"
             />
           </div>
 
           {effectiveReadingMode === 'rtl' ? (
             <button
+              type="button"
               onClick={() => commitPageChange(currentPage - 1, { animate: true })}
               disabled={currentPage <= 1}
+              aria-label="Retroceder página (RTL)"
               style={{ color: 'var(--text-secondary)' }}
-              className="p-1 rounded hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90"
-              title="Retroceder (Manga RTL)"
+              className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90 flex-shrink-0"
+              title="Retroceder (RTL)"
             >
               <ChevronRight size={20} />
             </button>
           ) : (
             <button
+              type="button"
               onClick={() => commitPageChange(currentPage + 1, { animate: true })}
               disabled={currentPage >= safeTotalPages}
+              aria-label="Página siguiente"
               style={{ color: 'var(--text-secondary)' }}
-              className="p-1 rounded hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90"
+              className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition active:scale-90 flex-shrink-0"
               title="Página siguiente"
             >
               <ChevronRight size={20} />
@@ -1692,21 +2027,22 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
 
         {/* Bottom Status bar & Quick Thumb Controls (Inverted for Left-Handed Mode) */}
-        <div className={`flex items-center justify-between text-xs pt-0.5 ${settings.invertTapZones ? 'flex-row-reverse' : ''}`}>
+        <div className={`flex items-center justify-between gap-1.5 text-xs ${settings.invertTapZones ? 'flex-row-reverse' : ''}`}>
           {/* Progress / Page Counter */}
-          <div className="flex items-center gap-1.5">
-            <span style={{ color: 'var(--text-primary)' }} className="font-semibold text-xs">
+          <div className="flex items-center gap-1 min-w-0">
+            <span style={{ color: 'var(--text-primary)' }} className="font-semibold text-xs whitespace-nowrap">
               {currentPage}/{safeTotalPages}
             </span>
             <span style={{ color: 'var(--text-muted)' }}>•</span>
-            <span style={{ color: 'var(--accent)' }} className="text-[11px] font-bold">
+            <span style={{ color: 'var(--accent)' }} className="text-[11px] font-bold whitespace-nowrap">
               {progressPercent}%
             </span>
           </div>
 
           {/* Thumb Controls: Reading Direction Pill + Bookmarks Drawer Pill + Zoom */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 flex-shrink-0">
             <button
+              type="button"
               onClick={() => {
                 const nextMode: ReadingMode =
                   book.format === 'epub'
@@ -1720,27 +2056,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     : 'rtl';
                 handleReadingModeChange(nextMode);
               }}
+              aria-label="Alternar sentido de lectura"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 borderColor: 'var(--border-subtle)',
                 color: 'var(--text-primary)',
               }}
-              className="flex items-center gap-1 px-2 py-1 rounded-lg border font-bold text-[10px] transition active:scale-95 shadow-sm"
+              className="min-h-[40px] flex items-center gap-1 px-2.5 rounded-xl border font-bold text-[11px] transition active:scale-95 shadow-sm"
               title="Alternar sentido de lectura"
             >
               {effectiveReadingMode === 'rtl' ? (
                 <>
-                  <ArrowLeftRight size={11} style={{ color: 'var(--accent)' }} />
+                  <ArrowLeftRight size={13} style={{ color: 'var(--accent)' }} />
                   <span>RTL</span>
                 </>
               ) : effectiveReadingMode === 'vertical' ? (
                 <>
-                  <ArrowDown size={11} style={{ color: 'var(--accent)' }} />
+                  <ArrowDown size={13} style={{ color: 'var(--accent)' }} />
                   <span>Scroll</span>
                 </>
               ) : (
                 <>
-                  <ArrowLeftRight size={11} style={{ color: 'var(--accent)' }} />
+                  <ArrowLeftRight size={13} style={{ color: 'var(--accent)' }} />
                   <span>LTR</span>
                 </>
               )}
@@ -1748,6 +2085,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
             {bookmarks.length > 0 && (
               <button
+                type="button"
                 onClick={() => setShowBookmarksModal(true)}
                 aria-label="Ver marcadores guardados"
                 style={{
@@ -1755,10 +2093,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-primary)',
                 }}
-                className="h-6 px-2 rounded-lg border flex items-center gap-1 font-bold text-[10px] transition active:scale-95 shadow-sm"
+                className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl border flex items-center justify-center gap-1 font-bold text-[11px] transition active:scale-95 shadow-sm"
                 title="Ver lista de marcadores guardados"
               >
-                <Bookmark size={11} className="fill-amber-400 text-amber-400" />
+                <Bookmark size={13} className="fill-amber-400 text-amber-400" />
                 <span>{bookmarks.length}</span>
               </button>
             )}
@@ -1770,9 +2108,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   borderColor: 'var(--border-subtle)',
                   color: 'var(--text-primary)',
                 }}
-                className="flex items-center gap-0.5 border rounded-lg px-1.5 py-0.5"
+                className="flex items-center border rounded-xl overflow-hidden"
               >
                 <button
+                  type="button"
                   onClick={() =>
                     setZoomLevel((z) => {
                       const next = Math.max(100, z - 25);
@@ -1785,12 +2124,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       return next;
                     })
                   }
-                  className="p-0.5 hover:opacity-100"
+                  aria-label="Reducir zoom"
+                  title="Reducir zoom"
+                  className="w-10 h-10 flex items-center justify-center hover:opacity-100 active:scale-90 transition"
                 >
-                  <ZoomOut size={12} />
+                  <ZoomOut size={15} />
                 </button>
-                <span className="text-[10px] font-mono px-0.5">{zoomLevel}%</span>
+                <span className="text-[10px] font-mono min-w-[30px] text-center">{zoomLevel}%</span>
                 <button
+                  type="button"
                   onClick={() =>
                     setZoomLevel((z) => {
                       const next = Math.min(300, z + 25);
@@ -1798,9 +2140,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       return next;
                     })
                   }
-                  className="p-0.5 hover:opacity-100"
+                  aria-label="Aumentar zoom"
+                  title="Aumentar zoom"
+                  className="w-10 h-10 flex items-center justify-center hover:opacity-100 active:scale-90 transition"
                 >
-                  <ZoomIn size={12} />
+                  <ZoomIn size={15} />
                 </button>
               </div>
             )}
@@ -1818,29 +2162,59 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           className="hud-element absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Ajustes de lectura"
             onClick={(e) => e.stopPropagation()}
             style={{
               backgroundColor: 'var(--bg-card)',
               borderColor: 'var(--border-subtle)',
               color: 'var(--text-primary)',
             }}
-            className="w-full max-w-sm border-t sm:border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl transition-colors"
+            className="w-full max-w-sm border-t sm:border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl transition-colors max-h-[88vh] overflow-y-auto no-scrollbar"
           >
             <div
               style={{ borderColor: 'var(--border-subtle)' }}
-              className="flex items-center justify-between border-b pb-3"
+              className="flex items-center justify-between border-b pb-3 gap-2"
             >
-              <h3 className="text-sm font-bold flex items-center gap-2">
-                <Settings2 size={16} style={{ color: 'var(--accent)' }} />
-                Ajustes de Lectura
+              <h3 className="text-sm font-bold flex items-center gap-2 min-w-0">
+                <Settings2 size={16} style={{ color: 'var(--accent)' }} className="flex-shrink-0" />
+                <span className="truncate">Ajustes de Lectura</span>
               </h3>
-              <button
-                onClick={() => setShowControlsModal(false)}
-                style={{ color: 'var(--text-muted)' }}
-                className="text-xs hover:opacity-100"
-              >
-                Cerrar
-              </button>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowControlsModal(false);
+                    setShowTapHint(true);
+                  }}
+                  aria-label="Ver guía táctil"
+                  title="Ver guía táctil"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                  className="min-h-[40px] px-2.5 rounded-xl border flex items-center gap-1 text-xs font-medium transition active:scale-95"
+                >
+                  <HelpCircle size={15} style={{ color: 'var(--accent)' }} />
+                  <span>Guía</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowControlsModal(false)}
+                  aria-label="Cerrar ajustes de lectura"
+                  title="Cerrar ajustes"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                  className="w-10 h-10 rounded-full border flex items-center justify-center hover:opacity-100 transition active:scale-90"
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
 
             {/* Reading Direction */}
@@ -1849,67 +2223,117 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 Sentido de Lectura
               </label>
               <div className={`grid ${book.format === 'epub' ? 'grid-cols-2' : 'grid-cols-3'} gap-1.5 text-xs`}>
-                <button
-                  onClick={() => handleReadingModeChange('rtl')}
-                  style={
-                    effectiveReadingMode === 'rtl'
-                      ? {
-                          backgroundColor: 'var(--accent)',
-                          color: 'var(--accent-text)',
-                          borderColor: 'var(--accent)',
-                          fontWeight: 'bold',
-                        }
-                      : {
-                          backgroundColor: 'var(--bg-elevated)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }
-                  }
-                  className="py-2 px-1 rounded-xl border text-center transition shadow-sm"
-                >
-                  Manga (RTL)
-                </button>
-                <button
-                  onClick={() => handleReadingModeChange('ltr')}
-                  style={
-                    effectiveReadingMode === 'ltr'
-                      ? {
-                          backgroundColor: 'var(--accent)',
-                          color: 'var(--accent-text)',
-                          borderColor: 'var(--accent)',
-                          fontWeight: 'bold',
-                        }
-                      : {
-                          backgroundColor: 'var(--bg-elevated)',
-                          borderColor: 'var(--border-subtle)',
-                          color: 'var(--text-primary)',
-                        }
-                  }
-                  className="py-2 px-1 rounded-xl border text-center transition shadow-sm"
-                >
-                  Cómic (LTR)
-                </button>
-                {book.format !== 'epub' && (
-                  <button
-                    onClick={() => handleReadingModeChange('vertical')}
-                    style={
-                      effectiveReadingMode === 'vertical'
-                        ? {
-                            backgroundColor: 'var(--accent)',
-                            color: 'var(--accent-text)',
-                            borderColor: 'var(--accent)',
-                            fontWeight: 'bold',
-                          }
-                        : {
-                            backgroundColor: 'var(--bg-elevated)',
-                            borderColor: 'var(--border-subtle)',
-                            color: 'var(--text-primary)',
-                          }
-                    }
-                    className="py-2 px-1 rounded-xl border text-center transition shadow-sm"
-                  >
-                    Webtoon
-                  </button>
+                {book.format === 'epub' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleReadingModeChange('ltr')}
+                      style={
+                        effectiveReadingMode === 'ltr'
+                          ? {
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--accent-text)',
+                              borderColor: 'var(--accent)',
+                              fontWeight: 'bold',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }
+                      }
+                      className="min-h-[40px] py-2 px-1 rounded-xl border text-center transition shadow-sm"
+                    >
+                      Estándar (LTR)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleReadingModeChange('rtl')}
+                      style={
+                        effectiveReadingMode === 'rtl'
+                          ? {
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--accent-text)',
+                              borderColor: 'var(--accent)',
+                              fontWeight: 'bold',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }
+                      }
+                      className="min-h-[40px] py-2 px-1 rounded-xl border text-center transition shadow-sm"
+                    >
+                      Invertido (RTL)
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleReadingModeChange('rtl')}
+                      style={
+                        effectiveReadingMode === 'rtl'
+                          ? {
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--accent-text)',
+                              borderColor: 'var(--accent)',
+                              fontWeight: 'bold',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }
+                      }
+                      className="min-h-[40px] py-2 px-1 rounded-xl border text-center transition shadow-sm"
+                    >
+                      Manga (RTL)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleReadingModeChange('ltr')}
+                      style={
+                        effectiveReadingMode === 'ltr'
+                          ? {
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--accent-text)',
+                              borderColor: 'var(--accent)',
+                              fontWeight: 'bold',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }
+                      }
+                      className="min-h-[40px] py-2 px-1 rounded-xl border text-center transition shadow-sm"
+                    >
+                      Cómic (LTR)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleReadingModeChange('vertical')}
+                      style={
+                        effectiveReadingMode === 'vertical'
+                          ? {
+                              backgroundColor: 'var(--accent)',
+                              color: 'var(--accent-text)',
+                              borderColor: 'var(--accent)',
+                              fontWeight: 'bold',
+                            }
+                          : {
+                              backgroundColor: 'var(--bg-elevated)',
+                              borderColor: 'var(--border-subtle)',
+                              color: 'var(--text-primary)',
+                            }
+                      }
+                      className="min-h-[40px] py-2 px-1 rounded-xl border text-center transition shadow-sm"
+                    >
+                      Webtoon
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -1922,13 +2346,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   Filtro Protector de Vista
                 </span>
                 <button
+                  type="button"
                   onClick={toggleEyeComfort}
+                  aria-label="Alternar filtro protector de vista"
                   style={
                     eyeComfort
                       ? { backgroundColor: '#f59e0b', color: '#000000' }
                       : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
                   }
-                  className="px-2.5 py-1 rounded-lg text-[10px] font-bold transition shadow-sm"
+                  className="min-h-[40px] px-3 py-1 rounded-xl text-[11px] font-bold transition shadow-sm"
                 >
                   {eyeComfort ? 'Activado' : 'Desactivado'}
                 </button>
@@ -1942,6 +2368,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </div>
                   <input
                     type="range"
+                    aria-label="Intensidad de luz cálida"
                     min={10}
                     max={50}
                     value={eyeComfortWarmth}
@@ -1951,7 +2378,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       onUpdateSettings({ eyeComfortWarmth: val });
                     }}
                     style={{ accentColor: '#f59e0b' }}
-                    className="w-full h-1.5 rounded-lg cursor-pointer bg-slate-700/40"
+                    className="w-full h-2 rounded-lg cursor-pointer bg-slate-700/40"
                   />
                 </div>
               )}
@@ -1972,6 +2399,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   const isSelected = theme === t.id;
                   return (
                     <button
+                      type="button"
                       key={t.id}
                       onClick={() => handleThemeSelect(t.id)}
                       style={{
@@ -1979,7 +2407,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         color: t.text,
                         borderColor: isSelected ? 'var(--accent)' : 'var(--border-subtle)',
                       }}
-                      className={`py-2 rounded-xl border text-center transition relative ${
+                      className={`min-h-[44px] py-2 rounded-xl border text-center transition relative ${
                         isSelected ? 'ring-2 ring-[var(--accent)] font-bold scale-105 shadow-md' : 'opacity-80 hover:opacity-100'
                       }`}
                     >
@@ -2002,6 +2430,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </span>
                   <div className="flex items-center gap-2">
                     <button
+                      type="button"
+                      aria-label="Reducir tamaño de fuente"
                       onClick={() => {
                         const next = Math.max(14, fontSize - 2);
                         setFontSize(next);
@@ -2012,12 +2442,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         borderColor: 'var(--border-subtle)',
                         color: 'var(--text-primary)',
                       }}
-                      className="w-7 h-7 border rounded-lg flex items-center justify-center font-bold"
+                      className="w-10 h-10 border rounded-xl flex items-center justify-center font-bold text-xs active:scale-95 transition"
                     >
                       A-
                     </button>
                     <span className="text-xs font-mono w-6 text-center">{fontSize}</span>
                     <button
+                      type="button"
+                      aria-label="Aumentar tamaño de fuente"
                       onClick={() => {
                         const next = Math.min(28, fontSize + 2);
                         setFontSize(next);
@@ -2028,7 +2460,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         borderColor: 'var(--border-subtle)',
                         color: 'var(--text-primary)',
                       }}
-                      className="w-7 h-7 border rounded-lg flex items-center justify-center font-bold"
+                      className="w-10 h-10 border rounded-xl flex items-center justify-center font-bold text-xs active:scale-95 transition"
                     >
                       A+
                     </button>
@@ -2039,8 +2471,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   <span style={{ color: 'var(--text-secondary)' }} className="text-xs">
                     Tipografía
                   </span>
-                  <div className="flex gap-1">
+                  <div className="flex gap-1.5">
                     <button
+                      type="button"
                       onClick={() => {
                         setFontFamily('serif');
                         onUpdateSettings({ fontFamily: 'serif' });
@@ -2057,11 +2490,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                               color: 'var(--text-secondary)',
                             }
                       }
-                      className="px-2.5 py-1 rounded-lg text-xs transition"
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs transition"
                     >
                       Serif
                     </button>
                     <button
+                      type="button"
                       onClick={() => {
                         setFontFamily('sans');
                         onUpdateSettings({ fontFamily: 'sans' });
@@ -2078,7 +2512,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                               color: 'var(--text-secondary)',
                             }
                       }
-                      className="px-2.5 py-1 rounded-lg text-xs transition"
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs transition"
                     >
                       Sans
                     </button>
@@ -2090,29 +2524,52 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             {/* Modo para Zurdos (Ergonomía de lectura) */}
             <div
               style={{ borderColor: 'var(--border-subtle)' }}
-              className="flex items-center justify-between border-t pt-3"
+              className="flex items-center justify-between gap-3 border-t pt-3"
             >
-              <div>
+              <div className="min-w-0">
                 <span
                   className="text-xs font-medium flex items-center gap-1.5"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   Modo para Zurdos
                 </span>
-                <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
-                  {settings.invertTapZones
-                    ? 'Activado: Toque izquierdo avanza página'
-                    : 'Desactivado: Toque derecho avanza página'}
+                <p style={{ color: 'var(--text-muted)' }} className="text-[10px] leading-snug">
+                  {effectiveReadingMode === 'vertical'
+                    ? settings.invertTapZones
+                      ? 'Activado (aplica en modos horizontales LTR/RTL)'
+                      : 'Desactivado (aplica en modos horizontales LTR/RTL)'
+                    : settings.invertTapZones
+                      ? effectiveReadingMode === 'rtl'
+                        ? 'Activado (RTL): Toque derecho avanza página'
+                        : 'Activado: Toque izquierdo avanza página'
+                      : effectiveReadingMode === 'rtl'
+                        ? 'Desactivado (RTL): Toque izquierdo avanza página'
+                        : 'Desactivado: Toque derecho avanza página'}
                 </p>
               </div>
               <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.invertTapZones)}
                 onClick={() => {
                   const nextState = !settings.invertTapZones;
                   onUpdateSettings({ invertTapZones: nextState });
+                  setFilterToast(null);
+                  setBookmarkToast(null);
+                  const nextLeftAdvances =
+                    effectiveReadingMode === 'rtl' ? !nextState : nextState;
                   setLeftHandedToast(
-                    nextState
-                      ? 'Modo zurdos activado: toque izquierdo avanza'
-                      : 'Modo para diestros activado'
+                    effectiveReadingMode === 'vertical'
+                      ? nextState
+                        ? 'Modo zurdos activado (aplicará en modo horizontal)'
+                        : 'Modo para diestros activado'
+                      : nextState
+                        ? nextLeftAdvances
+                          ? 'Modo zurdos activado: toque izquierdo avanza'
+                          : 'Modo zurdos activado (RTL): toque derecho avanza'
+                        : nextLeftAdvances
+                          ? 'Modo estándar (RTL): toque izquierdo avanza'
+                          : 'Modo para diestros activado: toque derecho avanza'
                   );
                   if (leftHandedToastTimerRef.current) clearTimeout(leftHandedToastTimerRef.current);
                   leftHandedToastTimerRef.current = setTimeout(() => setLeftHandedToast(null), 2400);
@@ -2123,12 +2580,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     : 'var(--bg-elevated)',
                   borderColor: 'var(--border-subtle)',
                 }}
-                className="w-11 h-6 rounded-full transition-colors relative border shadow-sm"
+                className="w-12 h-7 rounded-full transition-colors relative border shadow-sm flex-shrink-0"
                 aria-label="Alternar modo para zurdos"
                 title="Invertir zonas de avance y retroceso para zurdos"
               >
                 <div
-                  className={`w-4 h-4 rounded-full bg-white transition-transform absolute top-0.5 ${
+                  className={`w-5 h-5 rounded-full bg-white transition-transform absolute top-0.5 ${
                     settings.invertTapZones ? 'right-1' : 'left-1'
                   }`}
                 />
@@ -2147,6 +2604,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             className="hud-element fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overscroll-none select-none animate-fade-in"
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Marcadores guardados"
               onClick={(e) => e.stopPropagation()}
               style={{
                 backgroundColor: 'var(--bg-card)',
@@ -2179,68 +2639,80 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setShowBookmarksModal(false)}
+                  aria-label="Cerrar marcadores"
+                  title="Cerrar marcadores"
                   style={{
                     backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
                     color: 'var(--text-secondary)',
                   }}
-                  className="w-7 h-7 rounded-full border flex items-center justify-center hover:opacity-100 transition active:scale-90"
+                  className="w-10 h-10 rounded-full border flex items-center justify-center hover:opacity-100 transition active:scale-90 flex-shrink-0"
                 >
-                  <X size={15} />
+                  <X size={16} />
                 </button>
               </div>
 
               {/* Lista de Marcadores */}
               <div className="flex-1 overflow-y-auto no-scrollbar space-y-2 py-1 pr-0.5">
-                {bookmarks.map((bm) => (
-                  <div
-                    key={bm.id || bm.page}
-                    onClick={() => {
-                      commitPageChange(bm.page, { animate: false });
-                      setShowBookmarksModal(false);
-                    }}
-                    style={{
-                      backgroundColor: bm.page === currentPage ? 'var(--bg-elevated)' : 'var(--bg-input)',
-                      borderColor: bm.page === currentPage ? 'var(--accent)' : 'var(--border-subtle)',
-                    }}
-                    className="p-2.5 rounded-2xl border flex items-center justify-between gap-3 cursor-pointer transition hover:opacity-95 active:scale-[0.98]"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        style={{
-                          backgroundColor: 'var(--bg-card)',
-                          color: '#facc15',
-                        }}
-                        className="w-8 h-8 rounded-xl border border-white/5 flex items-center justify-center font-bold text-xs"
-                      >
-                        {bm.page}
+                {bookmarks.length === 0 ? (
+                  <p style={{ color: 'var(--text-muted)' }} className="text-xs text-center py-6">
+                    No hay marcadores guardados en esta obra.
+                  </p>
+                ) : (
+                  bookmarks.map((bm) => (
+                    <div
+                      key={bm.id || bm.page}
+                      onClick={() => {
+                        commitPageChange(bm.page, { animate: false });
+                        setShowBookmarksModal(false);
+                      }}
+                      style={{
+                        backgroundColor: bm.page === currentPage ? 'var(--bg-elevated)' : 'var(--bg-input)',
+                        borderColor: bm.page === currentPage ? 'var(--accent)' : 'var(--border-subtle)',
+                      }}
+                      className="p-2.5 rounded-2xl border flex items-center justify-between gap-3 cursor-pointer transition hover:opacity-95 active:scale-[0.98]"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          style={{
+                            backgroundColor: 'var(--bg-card)',
+                            color: '#facc15',
+                          }}
+                          className="w-8 h-8 rounded-xl border border-white/5 flex items-center justify-center font-bold text-xs"
+                        >
+                          {bm.page}
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                            Página {bm.page}
+                          </p>
+                          <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
+                            {new Date(bm.createdAt).toLocaleDateString()} • {new Date(bm.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                          Página {bm.page}
-                        </p>
-                        <p style={{ color: 'var(--text-muted)' }} className="text-[10px]">
-                          {new Date(bm.createdAt).toLocaleDateString()} • {new Date(bm.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </p>
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-1.5">
-                      {bm.page === currentPage && (
-                        <span className="text-[10px] font-bold text-[var(--accent)] px-2 py-0.5 rounded-md bg-[var(--accent)]/10 border border-[var(--accent)]/30">
-                          Actual
-                        </span>
-                      )}
-                      <button
-                        onClick={(e) => handleDeleteBookmark(bm.id, e)}
-                        className="w-7 h-7 rounded-lg border border-transparent hover:border-red-500/30 text-slate-400 hover:text-red-400 flex items-center justify-center transition active:scale-90"
-                        title="Eliminar marcador"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        {bm.page === currentPage && (
+                          <span className="text-[10px] font-bold text-[var(--accent)] px-2 py-0.5 rounded-md bg-[var(--accent)]/10 border border-[var(--accent)]/30">
+                            Actual
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteBookmark(bm.id, e)}
+                          aria-label={`Eliminar marcador de página ${bm.page}`}
+                          className="w-10 h-10 rounded-xl border border-transparent hover:border-red-500/30 text-slate-400 hover:text-red-400 flex items-center justify-center transition active:scale-90 flex-shrink-0"
+                          title="Eliminar marcador"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           </div>,

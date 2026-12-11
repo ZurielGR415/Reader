@@ -41,6 +41,50 @@ const bookCaches = new Map<string, LruPageCache>();
 const bookQueues = new Map<string, PageRenderQueue>();
 const bookCacheListeners = new Map<string, Set<() => void>>();
 const bookGenerations = new Map<string, number>();
+const bookPageErrors = new Map<string, Map<number, string>>();
+
+function setPageRenderError(bookId: string, pageNumber: number, message: string): void {
+  let errors = bookPageErrors.get(bookId);
+  if (!errors) {
+    errors = new Map();
+    bookPageErrors.set(bookId, errors);
+  }
+  if (errors.get(pageNumber) !== message) {
+    errors.set(pageNumber, message);
+    notifyBookCacheListeners(bookId);
+  }
+}
+
+export function getPageRenderError(bookId: string, pageNumber: number): string | null {
+  return bookPageErrors.get(bookId)?.get(pageNumber) ?? null;
+}
+
+export function markPageRenderError(
+  bookId: string,
+  pageNumber: number,
+  message: string = 'No se pudo mostrar esta página.'
+): void {
+  setPageRenderError(bookId, pageNumber, message);
+}
+
+export function clearPageRenderError(bookId: string, pageNumber?: number): void {
+  const errors = bookPageErrors.get(bookId);
+  if (!errors) return;
+
+  if (pageNumber === undefined) {
+    if (errors.size === 0) return;
+    bookPageErrors.delete(bookId);
+    notifyBookCacheListeners(bookId);
+    return;
+  }
+
+  if (errors.delete(pageNumber)) {
+    if (errors.size === 0) {
+      bookPageErrors.delete(bookId);
+    }
+    notifyBookCacheListeners(bookId);
+  }
+}
 
 function getGeneration(bookId: string): number {
   return bookGenerations.get(bookId) ?? 0;
@@ -399,6 +443,7 @@ export function cleanupBookResources(bookId: string) {
 
   containerTypeCache.delete(bookId);
   containerTypePromises.delete(bookId);
+  bookPageErrors.delete(bookId);
   bookCacheListeners.delete(bookId);
 }
 
@@ -612,6 +657,7 @@ export function preloadBookPages(
   const safeAnchor = Math.min(Math.max(1, Math.floor(anchorPage)), safeTotal);
   const cache = getBookCache(bookId);
   const queue = getBookQueue(bookId);
+  const preloadGen = getGeneration(bookId);
 
   const protectedPages = new Set<number>();
   for (let p = safeAnchor - windowRadius; p <= safeAnchor + windowRadius; p++) {
@@ -635,13 +681,48 @@ export function preloadBookPages(
       cache.get(p);
       return;
     }
+    if (bookPageErrors.get(bookId)?.has(p)) {
+      return;
+    }
 
     queue
-      .enqueue(p, priority, (signal) =>
-        renderPageUncached(bookId, fileData, p, preferredType, signal)
-      )
+      .enqueue(p, priority, async (signal) => {
+        try {
+          const rendered = await renderPageUncached(
+            bookId,
+            fileData,
+            p,
+            preferredType,
+            signal
+          );
+          if (signal.aborted || getGeneration(bookId) !== preloadGen) {
+            return null;
+          }
+          if (!rendered) {
+            setPageRenderError(
+              bookId,
+              p,
+              'No se pudo renderizar esta página. El archivo podría estar dañado o en un formato no compatible.'
+            );
+            return null;
+          }
+          bookPageErrors.get(bookId)?.delete(p);
+          return rendered;
+        } catch (err) {
+          if (signal.aborted || getGeneration(bookId) !== preloadGen) {
+            return null;
+          }
+          console.warn(`Error rendering page ${p}:`, err);
+          setPageRenderError(
+            bookId,
+            p,
+            'Ocurrió un error al renderizar esta página.'
+          );
+          return null;
+        }
+      })
       .then((url) => {
-        if (!url) return;
+        if (!url || getGeneration(bookId) !== preloadGen) return;
         cache.set(p, url, protectedPages);
         predecodeImageUrl(url);
         notifyBookCacheListeners(bookId);
@@ -666,11 +747,44 @@ export async function renderDocumentPage(
   if (cached) return cached;
 
   const queue = getBookQueue(bookId);
-  const url = await queue.enqueue(pageNumber, 0, (signal) =>
-    renderPageUncached(bookId, fileData, pageNumber, preferredType, signal)
-  );
+  const renderGen = getGeneration(bookId);
+  const url = await queue.enqueue(pageNumber, 0, async (signal) => {
+    try {
+      const rendered = await renderPageUncached(
+        bookId,
+        fileData,
+        pageNumber,
+        preferredType,
+        signal
+      );
+      if (signal.aborted || getGeneration(bookId) !== renderGen) {
+        return null;
+      }
+      if (!rendered) {
+        setPageRenderError(
+          bookId,
+          pageNumber,
+          'No se pudo renderizar esta página. El archivo podría estar dañado o en un formato no compatible.'
+        );
+        return null;
+      }
+      bookPageErrors.get(bookId)?.delete(pageNumber);
+      return rendered;
+    } catch (err) {
+      if (signal.aborted || getGeneration(bookId) !== renderGen) {
+        return null;
+      }
+      console.warn(`Error rendering page ${pageNumber}:`, err);
+      setPageRenderError(
+        bookId,
+        pageNumber,
+        'Ocurrió un error al renderizar esta página.'
+      );
+      return null;
+    }
+  });
 
-  if (url) {
+  if (url && getGeneration(bookId) === renderGen) {
     cache.set(pageNumber, url);
     predecodeImageUrl(url);
     notifyBookCacheListeners(bookId);

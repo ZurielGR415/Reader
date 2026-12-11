@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   FolderArchive,
@@ -53,8 +53,9 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   const [formSelectedBookIds, setFormSelectedBookIds] = useState<string[]>([]);
   const [formBookSearch, setFormBookSearch] = useState('');
 
-  // Load collections from IndexedDB and prune any legacy sample collections
+  // Load collections from IndexedDB (and re-sync when books change, e.g. deletions or restores)
   useEffect(() => {
+    let active = true;
     getLocalCollections().then(async (cols) => {
       // Filter out old hardcoded sample collections if they were in DB
       const valid = cols.filter(
@@ -68,9 +69,28 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
           // ignore
         }
       }
-      setCollections(valid);
+      if (active) {
+        setCollections(valid);
+      }
     });
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [books]);
+
+  const validBookIds = useMemo(() => new Set(books.map((b) => b.id)), [books]);
+
+  // Derive pruned collections during render so deleted book IDs never leak into counts or modals
+  const syncedCollections = useMemo(
+    () =>
+      collections.map((col) => {
+        const prunedIds = col.bookIds.filter((id) => validBookIds.has(id));
+        return prunedIds.length === col.bookIds.length
+          ? col
+          : { ...col, bookIds: prunedIds };
+      }),
+    [collections, validBookIds]
+  );
 
   // Mobile Back Button / Gesture Navigation for Collections
   useEffect(() => {
@@ -100,10 +120,10 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   // Determine active collection being viewed in detail
   const isViewingFavorites = selectedCollectionId === FAVORITES_COLLECTION_ID;
   const activeCustomCollection =
-    collections.find((c) => c.id === selectedCollectionId) || null;
+    syncedCollections.find((c) => c.id === selectedCollectionId) || null;
 
   // Filter custom collections by search query
-  const filteredCollections = collections.filter(
+  const filteredCollections = syncedCollections.filter(
     (col) =>
       col.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (col.description && col.description.toLowerCase().includes(searchQuery.toLowerCase()))
@@ -123,11 +143,12 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
   // Open modal for editing
   const handleOpenEdit = (col: Collection, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    const validIds = new Set(books.map((b) => b.id));
     setEditingCollection(col);
     setFormName(col.name);
     setFormDescription(col.description || '');
     setFormCoverUrl(col.coverUrl || '');
-    setFormSelectedBookIds([...col.bookIds]);
+    setFormSelectedBookIds(col.bookIds.filter((id) => validIds.has(id)));
     setFormBookSearch('');
     setIsModalOpen(true);
   };
@@ -249,28 +270,32 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
             {!isViewingFavorites && activeCustomCollection && (
               <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   onClick={(e) => handleOpenEdit(activeCustomCollection, e)}
+                  aria-label="Editar colección"
                   style={{
                     backgroundColor: 'var(--bg-input)',
                     borderColor: 'var(--border-subtle)',
                     color: 'var(--accent)',
                   }}
-                  className="w-8 h-8 rounded-xl border flex items-center justify-center transition active:scale-95"
+                  className="w-10 h-10 rounded-xl border flex items-center justify-center transition active:scale-95"
                   title="Editar colección"
                 >
-                  <Pencil size={15} />
+                  <Pencil size={16} />
                 </button>
                 <button
+                  type="button"
                   onClick={() => setCollectionToDelete(activeCustomCollection)}
+                  aria-label="Eliminar colección"
                   style={{
                     backgroundColor: 'var(--bg-input)',
                     borderColor: 'var(--border-subtle)',
                     color: '#ef4444',
                   }}
-                  className="w-8 h-8 rounded-xl border flex items-center justify-center transition active:scale-95"
+                  className="w-10 h-10 rounded-xl border flex items-center justify-center transition active:scale-95"
                   title="Eliminar colección"
                 >
-                  <Trash2 size={15} />
+                  <Trash2 size={16} />
                 </button>
               </div>
             )}
@@ -719,31 +744,35 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                       {/* Action buttons */}
                       <div className="flex flex-col gap-1.5 flex-shrink-0">
                         <button
+                          type="button"
                           onClick={(e) => handleOpenEdit(col, e)}
+                          aria-label={`Editar ${col.name}`}
                           style={{
                             backgroundColor: 'var(--bg-input)',
                             borderColor: 'var(--border-subtle)',
                             color: 'var(--text-secondary)',
                           }}
-                          className="w-8 h-8 rounded-xl border flex items-center justify-center hover:opacity-100 transition active:scale-90"
+                          className="w-10 h-10 rounded-xl border flex items-center justify-center hover:opacity-100 transition active:scale-90"
                           title="Editar colección"
                         >
-                          <Pencil size={14} />
+                          <Pencil size={15} />
                         </button>
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             setCollectionToDelete(col);
                           }}
+                          aria-label={`Eliminar ${col.name}`}
                           style={{
                             backgroundColor: 'var(--bg-input)',
                             borderColor: 'var(--border-subtle)',
                             color: '#ef4444',
                           }}
-                          className="w-8 h-8 rounded-xl border flex items-center justify-center hover:opacity-100 transition active:scale-90"
+                          className="w-10 h-10 rounded-xl border flex items-center justify-center hover:opacity-100 transition active:scale-90"
                           title="Eliminar colección"
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={15} />
                         </button>
                       </div>
                     </div>
@@ -805,14 +834,16 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => setIsModalOpen(false)}
+                  aria-label="Cerrar ventana"
                   style={{
                     backgroundColor: 'var(--bg-elevated)',
                     color: 'var(--text-secondary)',
                   }}
-                  className="w-7 h-7 rounded-full flex items-center justify-center hover:opacity-100 transition active:scale-90"
+                  className="w-10 h-10 rounded-full flex items-center justify-center hover:opacity-100 transition active:scale-90 flex-shrink-0"
                 >
-                  <X size={15} />
+                  <X size={16} />
                 </button>
               </div>
 
@@ -983,7 +1014,15 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                     <div className="flex items-center gap-2 text-[10px]">
                       <button
                         type="button"
-                        onClick={() => setFormSelectedBookIds(books.map((b) => b.id))}
+                        onClick={() =>
+                          setFormSelectedBookIds((prev) => {
+                            const merged = new Set(prev);
+                            for (const b of modalAvailableBooks) {
+                              merged.add(b.id);
+                            }
+                            return Array.from(merged);
+                          })
+                        }
                         style={{ color: 'var(--accent)' }}
                         className="hover:underline font-semibold"
                       >
@@ -1179,8 +1218,14 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                     {collectionToDelete.name}
                   </h4>
                   <p style={{ color: 'var(--text-muted)' }} className="text-[11px] truncate">
-                    {collectionToDelete.bookIds.length}{' '}
-                    {collectionToDelete.bookIds.length === 1 ? 'título asignado' : 'títulos asignados'}
+                    {(() => {
+                      const activeCount = collectionToDelete.bookIds.filter((id) =>
+                        validBookIds.has(id)
+                      ).length;
+                      return `${activeCount} ${
+                        activeCount === 1 ? 'título asignado' : 'títulos asignados'
+                      }`;
+                    })()}
                   </p>
                 </div>
               </div>
@@ -1193,7 +1238,9 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                   ¿Eliminar esta colección?
                 </h3>
                 <p style={{ color: 'var(--text-muted)' }} className="text-xs mt-1.5 leading-relaxed">
-                  Los libros y mangas dentro de esta lista <strong className="text-slate-200">NO se borrarán</strong> de tu biblioteca, solo se eliminará esta agrupación.
+                  Los libros y mangas dentro de esta lista{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>NO se borrarán</strong> de tu
+                  biblioteca, solo se eliminará esta agrupación.
                 </p>
               </div>
 

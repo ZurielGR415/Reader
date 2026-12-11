@@ -12,12 +12,37 @@ function safeProgressPercent(currentPage: number, totalPages: number): number {
   return Math.min(100, Math.max(0, Math.round((currentPage / safeTotal) * 100)));
 }
 
-export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
-  // Sort by in-progress books
-  const inProgressBooks = books.filter((b) => b.currentPage > 1);
-  const heroBook = inProgressBooks[0] || books[0];
+function formatRelativeLastRead(lastReadAt?: number, fallback?: string): string {
+  if (!lastReadAt) {
+    return fallback || 'En curso';
+  }
+  const diffMs = Math.max(0, Date.now() - lastReadAt);
+  const diffMin = Math.floor(diffMs / 60_000);
+  if (diffMin < 1) return 'Hace un momento';
+  if (diffMin < 60) return `Hace ${diffMin} min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `Hace ${diffHours} h`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) return 'Ayer';
+  if (diffDays < 7) return `Hace ${diffDays} días`;
+  return new Date(lastReadAt).toLocaleDateString('es-ES', {
+    day: 'numeric',
+    month: 'short',
+  });
+}
 
-  if (books.length === 0) {
+export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
+  // Active readings only: started (> 1) and not yet finished (< totalPages), newest read first
+  const inProgressBooks = books
+    .filter((b) => {
+      const safeTotal = Math.max(1, b.totalPages || 1);
+      return b.currentPage > 1 && b.currentPage < safeTotal;
+    })
+    .sort((a, b) => (b.lastReadAt || b.addedAt || 0) - (a.lastReadAt || a.addedAt || 0));
+
+  const heroBook = inProgressBooks[0];
+
+  if (inProgressBooks.length === 0) {
     return (
       <div
         style={{
@@ -107,7 +132,7 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
                 }}
                 className="inline-block text-[9px] font-medium tracking-wide uppercase border px-2 py-0.5 rounded"
               >
-                {heroBook.lastReadDate || 'En curso'}
+                {formatRelativeLastRead(heroBook.lastReadAt, heroBook.lastReadDate)}
               </span>
 
               <h3
@@ -210,6 +235,7 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
                       </p>
                       <p style={{ color: 'var(--accent)' }} className="text-[10px] font-medium mt-0.5">
                         Pág. {book.currentPage} de {Math.max(1, book.totalPages || 1)} ({percent}%)
+                        {book.lastReadAt ? ` • ${formatRelativeLastRead(book.lastReadAt)}` : ''}
                       </p>
                     </div>
                   </div>
@@ -221,9 +247,9 @@ export const RecentView: React.FC<RecentViewProps> = ({ books, onSelect }) => {
                       backgroundColor: 'var(--bg-elevated)',
                       color: 'var(--accent)',
                     }}
-                    className="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 ml-2"
+                    className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 ml-2"
                   >
-                    <Play size={12} className="fill-current ml-0.5" />
+                    <Play size={14} className="fill-current ml-0.5" />
                   </button>
                 </div>
               );

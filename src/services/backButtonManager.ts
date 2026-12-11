@@ -2,10 +2,30 @@ import { App as CapApp } from '@capacitor/app';
 
 type BackHandler = () => boolean;
 
-const backHandlers: BackHandler[] = [];
+interface BackHandlerEntry {
+  handler: BackHandler;
+  priority: number;
+  order: number;
+}
+
+const backHandlers: BackHandlerEntry[] = [];
+let nextRegistrationOrder = 0;
 let isListenerAttached = false;
 let lastBackPressTime = 0;
 let toastTimeout: ReturnType<typeof setTimeout> | null = null;
+
+function dispatchBackPress(): boolean {
+  const ordered = [...backHandlers].sort(
+    (a, b) => b.priority - a.priority || b.order - a.order
+  );
+  for (const entry of ordered) {
+    const handled = entry.handler();
+    if (handled) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Displays native-like toast when on root screen prompting double back to exit
@@ -29,11 +49,17 @@ function showExitToast() {
 }
 
 /**
- * Registers a back action handler in a LIFO (Last-In-First-Out) stack.
+ * Registers a back action handler in a prioritized LIFO stack.
+ * Higher priority runs first; equal priorities execute LIFO.
  * Returns an unregister cleanup function.
  */
-export function registerBackHandler(handler: BackHandler): () => void {
-  backHandlers.push(handler);
+export function registerBackHandler(handler: BackHandler, priority: number = 10): () => void {
+  const entry: BackHandlerEntry = {
+    handler,
+    priority,
+    order: ++nextRegistrationOrder,
+  };
+  backHandlers.push(entry);
 
   if (!isListenerAttached) {
     isListenerAttached = true;
@@ -41,12 +67,8 @@ export function registerBackHandler(handler: BackHandler): () => void {
     // 1. Native Android hardware & gesture back button via Capacitor
     try {
       CapApp.addListener('backButton', () => {
-        // Execute the topmost handler first
-        for (let i = backHandlers.length - 1; i >= 0; i--) {
-          const handled = backHandlers[i]();
-          if (handled) {
-            return;
-          }
+        if (dispatchBackPress()) {
+          return;
         }
 
         // If no handler consumed the back press, check double-back to exit
@@ -65,18 +87,13 @@ export function registerBackHandler(handler: BackHandler): () => void {
     // 2. Web popstate fallback for browser simulator & desktop previews
     if (typeof window !== 'undefined') {
       window.addEventListener('popstate', () => {
-        for (let i = backHandlers.length - 1; i >= 0; i--) {
-          const handled = backHandlers[i]();
-          if (handled) {
-            return;
-          }
-        }
+        dispatchBackPress();
       });
     }
   }
 
   return () => {
-    const idx = backHandlers.indexOf(handler);
+    const idx = backHandlers.indexOf(entry);
     if (idx !== -1) {
       backHandlers.splice(idx, 1);
     }

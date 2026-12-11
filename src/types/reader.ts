@@ -25,6 +25,7 @@ export interface Book {
   category: string;
   isFavorite: boolean;
   lastReadDate?: string;
+  lastReadAt?: number;
   fileSize?: string;
   description?: string;
   addedAt?: number;

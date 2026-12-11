@@ -36,6 +36,7 @@ export async function processLocalFile(file: File): Promise<StoredBook> {
   // Inspect file magic bytes to determine true container type regardless of file extension
   let isPdfMagic = false;
   let isZipMagic = false;
+  let isRarMagic = false;
   try {
     const slice = file.slice(0, 8);
     const buf = await slice.arrayBuffer();
@@ -46,8 +47,20 @@ export async function processLocalFile(file: File): Promise<StoredBook> {
       bytes[2] === 0x44 &&
       bytes[3] === 0x46; // %PDF
     isZipMagic = bytes[0] === 0x50 && bytes[1] === 0x4B; // PK..
+    isRarMagic =
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x61 &&
+      bytes[2] === 0x72 &&
+      bytes[3] === 0x21; // Rar!
   } catch {
     // ignore
+  }
+
+  // Reject native RAR/CBR archives explicitly (JSZip only supports ZIP/CBZ)
+  if (isRarMagic || extension === 'rar') {
+    throw new Error(
+      'Los archivos RAR/CBR nativos no están soportados; conviértelo a CBZ/ZIP.'
+    );
   }
 
   // 1. EPUB Document (must be checked BEFORE generic ZIP/CBZ since EPUB is a ZIP container)
@@ -78,6 +91,11 @@ export async function processLocalFile(file: File): Promise<StoredBook> {
       try {
         return await processPdfDocument(file, cleanTitle, fileSize, now);
       } catch {
+        if (extension === 'cbr') {
+          throw new Error(
+            'Los archivos RAR/CBR nativos no están soportados; conviértelo a CBZ/ZIP.'
+          );
+        }
         throw new Error(
           `No se pudo abrir el archivo comprimido "${file.name}". Verifica que sea un CBZ/ZIP válido con imágenes.`
         );
@@ -185,11 +203,14 @@ async function processComicArchive(
   const zip = await JSZip.loadAsync(file);
   const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif'];
 
-  // Filter only image files inside archive (ignore folders or __MACOSX)
+  // Filter only image files inside archive (ignore folders, __MACOSX, or AppleDouble ._ files)
   const imageFileNames = Object.keys(zip.files).filter((name) => {
     const lower = name.toLowerCase();
     const isImage = imageExtensions.some((ext) => lower.endsWith(ext));
-    const isHidden = name.startsWith('__MACOSX') || name.startsWith('.');
+    const isHidden =
+      name.startsWith('__MACOSX') ||
+      name.startsWith('.') ||
+      /(^|\/)\._/.test(name);
     return isImage && !isHidden && !zip.files[name].dir;
   });
 
